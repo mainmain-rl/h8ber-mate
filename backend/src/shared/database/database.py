@@ -97,9 +97,12 @@ async def create_default_admin():
 
 async def init_db():
     """Initialize the database (create tables and default admin)"""
+    from src.schedules.db import ScheduleDB, migrate_schedule_unique_constraint
+
     logger.info("Initializing database schema...")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(ScheduleDB.__table__.metadata.create_all)
+        await conn.run_sync(migrate_schedule_unique_constraint)
 
     logger.info("Database schema initialized")
 

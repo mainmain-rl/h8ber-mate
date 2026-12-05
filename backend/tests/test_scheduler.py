@@ -57,7 +57,7 @@ def test_is_in_hibernation_period_overnight(scheduler_service):
 async def test_process_deployment_scale_down(mock_db_session, scheduler_service):
     """Test processing a deployment that should scale down."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     # Two schedules for same deployment (night + lunch)
     schedule1 = ScheduleDB(
@@ -95,7 +95,7 @@ async def test_process_deployment_scale_down(mock_db_session, scheduler_service)
 async def test_process_deployment_scale_down_lunch(mock_db_session, scheduler_service):
     """Test processing a deployment that should scale down due to lunch schedule."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     schedule1 = ScheduleDB(
         id=1,
@@ -131,7 +131,7 @@ async def test_process_deployment_scale_down_lunch(mock_db_session, scheduler_se
 async def test_process_deployment_scale_up(mock_db_session, scheduler_service):
     """Test processing a deployment that should scale up when no schedule is in hibernation."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_up = AsyncMock()
+    mock_k8s_client.scale_up = MagicMock()
 
     schedule1 = ScheduleDB(
         id=1,
@@ -204,7 +204,7 @@ async def test_process_deployment_no_action(mock_db_session, scheduler_service):
 async def test_process_deployment_disabled_schedule_ignored(mock_db_session, scheduler_service):
     """Test that disabled schedules don't trigger scaling."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     schedule1 = ScheduleDB(
         id=1,
@@ -276,8 +276,8 @@ async def test_process_deployment_already_scaled_down(mock_db_session, scheduler
 async def test_check_schedules_multiple_deployments(mock_db_session, scheduler_service):
     """Test the check_schedules method with multiple deployments and schedules."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_up = AsyncMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_up = MagicMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     # Deployment 1: two schedules (night + lunch)
     dep1_sched1 = ScheduleDB(
@@ -344,8 +344,8 @@ async def test_check_schedules_multiple_deployments(mock_db_session, scheduler_s
 async def test_check_schedules_scale_up(mock_db_session, scheduler_service):
     """Test check_schedules scales up when no hibernation periods active."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_up = AsyncMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_up = MagicMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     schedule1 = ScheduleDB(
         id=1,
@@ -371,9 +371,9 @@ async def test_check_schedules_scale_up(mock_db_session, scheduler_service):
 
 @pytest.mark.asyncio
 async def test_process_deployment_shared_state(mock_db_session, scheduler_service):
-    """Test that deployment state is shared across schedules for same deployment."""
+    """Test that deployment state is shared across schedule rows."""
     mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_down = AsyncMock()
+    mock_k8s_client.scale_down = MagicMock()
 
     # First schedule created - gets original_replicas
     schedule1 = ScheduleDB(
@@ -407,8 +407,101 @@ async def test_process_deployment_shared_state(mock_db_session, scheduler_servic
         await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
 
         mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
-        # Primary schedule (schedule1) should be updated
+        # Both rows should reflect the shared deployment state.
         assert schedule1.is_scaled_down is True
         assert schedule1.original_replicas == 3  # Keeps original value
-        # Second schedule should not have state (state is on primary)
-        assert schedule2.original_replicas is None
+        assert schedule2.is_scaled_down is True
+        assert schedule2.original_replicas == 3
+
+
+@pytest.mark.asyncio
+async def test_process_deployment_preserves_zero_replica_baseline(mock_db_session, scheduler_service):
+    mock_k8s_client = MagicMock()
+    schedule = ScheduleDB(
+        id=1,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=True,
+        original_replicas=0,
+        is_scaled_down=True,
+    )
+
+    await scheduler_service.process_deployment(mock_db_session, [schedule], "10:00", mock_k8s_client)
+
+    mock_k8s_client.scale_up.assert_called_once_with("test-ns", "test-deployment", 0)
+    assert schedule.is_scaled_down is False
+    assert schedule.original_replicas == 0
+
+
+@pytest.mark.asyncio
+async def test_process_deployment_syncs_state_when_disabled_schedule_holds_it(mock_db_session, scheduler_service):
+    mock_k8s_client = MagicMock()
+    disabled_state_schedule = ScheduleDB(
+        id=1,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=False,
+        original_replicas=3,
+        is_scaled_down=True,
+    )
+    active_schedule = ScheduleDB(
+        id=2,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=True,
+        original_replicas=3,
+        is_scaled_down=False,
+    )
+
+    await scheduler_service.process_deployment(
+        mock_db_session,
+        [disabled_state_schedule, active_schedule],
+        "22:30",
+        mock_k8s_client,
+    )
+
+    mock_k8s_client.scale_up.assert_not_called()
+    assert disabled_state_schedule.is_scaled_down is True
+    assert active_schedule.is_scaled_down is True
+
+
+@pytest.mark.asyncio
+async def test_process_deployment_stays_down_when_schedule_windows_overlap(mock_db_session, scheduler_service):
+    mock_k8s_client = MagicMock()
+    night_schedule = ScheduleDB(
+        id=1,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=True,
+        original_replicas=3,
+        is_scaled_down=True,
+    )
+    morning_schedule = ScheduleDB(
+        id=2,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="07:00",
+        scale_up_time="09:00",
+        enabled=True,
+        original_replicas=3,
+        is_scaled_down=False,
+    )
+
+    await scheduler_service.process_deployment(
+        mock_db_session,
+        [night_schedule, morning_schedule],
+        "08:00",
+        mock_k8s_client,
+    )
+
+    mock_k8s_client.scale_up.assert_not_called()
+    assert night_schedule.is_scaled_down is True
+    assert morning_schedule.is_scaled_down is True

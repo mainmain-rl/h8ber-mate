@@ -87,11 +87,15 @@ class SchedulerService:
 
         try:
             async with db:
-                # Get all enabled schedules
-                result = await db.execute(select(ScheduleDB).where(ScheduleDB.enabled))
+                # Load disabled rows too because they may contain the shared deployment state.
+                result = await db.execute(select(ScheduleDB).order_by(ScheduleDB.id))
                 schedules = result.scalars().all()
 
-                logger.debug(f"Current time ({settings.TIMEZONE}): {current_time}, Found {len(schedules)} enabled schedules")
+                enabled_count = sum(schedule.enabled for schedule in schedules)
+                logger.debug(
+                    f"Current time ({settings.TIMEZONE}): {current_time}, "
+                    f"Found {enabled_count} enabled schedules across {len(schedules)} total schedules"
+                )
 
                 # Group schedules by deployment
                 by_deployment: dict[tuple[str, str], list[ScheduleDB]] = defaultdict(list)
@@ -129,16 +133,16 @@ class SchedulerService:
 
             # Check if ANY enabled schedule is in hibernation period
             any_in_hibernation = any(
-                self.is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time)
-                for s in enabled_schedules
+                self.is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time) for s in enabled_schedules
             )
 
-            # Find the "primary" schedule row that holds deployment state
-            # Use the one with original_replicas set, or the first one
+            # State is mirrored on every row; prefer a row with an original replica count.
             primary = next((s for s in schedules if s.original_replicas is not None), schedules[0])
+            is_scaled_down = any(s.is_scaled_down for s in schedules)
+            original_replicas = primary.original_replicas
+            last_scaled_at = next((s.last_scaled_at for s in schedules if s.last_scaled_at is not None), None)
 
-            # If we're in hibernation period and deployment is NOT scaled down → scale down
-            if any_in_hibernation and not primary.is_scaled_down:
+            if any_in_hibernation and not is_scaled_down:
                 # Time to scale down
                 logger.debug(f"Scaling down {namespace}/{deployment_name} (triggered by schedule)")
 
@@ -150,8 +154,8 @@ class SchedulerService:
                 )
 
                 # Save original replicas if not already saved
-                if primary.original_replicas is None:
-                    primary.original_replicas = current_replicas
+                if original_replicas is None:
+                    original_replicas = current_replicas
 
                 # Scale down to 0
                 await run_in_threadpool(
@@ -160,20 +164,17 @@ class SchedulerService:
                     deployment_name,
                 )
 
-                # Update state on primary schedule (shared across all schedules for this deployment)
-                primary.is_scaled_down = True
-                primary.last_scaled_at = get_current_time()
-                primary.updated_at = get_current_time()
+                is_scaled_down = True
+                last_scaled_at = get_current_time()
 
                 logger.info(f"Scaled down {namespace}/{deployment_name} from {current_replicas} to 0 replicas")
 
-            # If we're NOT in hibernation period and deployment IS scaled down → scale up
-            elif not any_in_hibernation and primary.is_scaled_down:
+            elif not any_in_hibernation and is_scaled_down:
                 # Time to scale up
                 logger.debug(f"Scaling up {namespace}/{deployment_name}")
 
                 # Scale up to original replicas
-                replicas_to_restore = primary.original_replicas or 1
+                replicas_to_restore = primary.original_replicas if primary.original_replicas is not None else 1
                 await run_in_threadpool(
                     k8s_client.scale_up,
                     namespace,
@@ -181,12 +182,18 @@ class SchedulerService:
                     replicas_to_restore,
                 )
 
-                # Update state on primary schedule
-                primary.is_scaled_down = False
-                primary.last_scaled_at = get_current_time()
-                primary.updated_at = get_current_time()
+                original_replicas = replicas_to_restore
+                is_scaled_down = False
+                last_scaled_at = get_current_time()
 
                 logger.info(f"Scaled up {namespace}/{deployment_name} to {replicas_to_restore} replicas")
+
+            for schedule in schedules:
+                schedule.original_replicas = original_replicas
+                schedule.is_scaled_down = is_scaled_down
+                schedule.last_scaled_at = last_scaled_at
+                if last_scaled_at is not None:
+                    schedule.updated_at = last_scaled_at
 
         except Exception as e:
             logger.error(f"Error processing deployment {namespace}/{deployment_name}: {e}")

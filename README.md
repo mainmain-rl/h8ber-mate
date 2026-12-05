@@ -328,12 +328,12 @@ curl http://localhost:8000/api/schedules -H "Authorization: Bearer YOUR_TOKEN"
 - **API**: `PATCH /api/schedules/{id}`
 
 **Smart behavior:**
-- Disabling a hibernated schedule → scales up immediately
+- Disabling a hibernated schedule → scales up immediately if no other enabled schedule is active
 - Enabling during hibernation period → scales down immediately
 
 ### 6. Delete a Schedule
 
-Deleting a schedule automatically scales the deployment back to its original replica count if currently hibernated.
+Deleting a schedule scales the deployment back up to its original replica count only when no remaining enabled schedule is active.
 
 ---
 
@@ -466,7 +466,7 @@ kubectl delete pod -n h8ber-mate -l app=h8ber-mate
 
 ## Contributing
 
-Contributions welcome! 
+Contributions welcome!
 
 1. Clone the repository
 2. Create feature branch (`git checkout -b dev-feature/amazing-feature`)

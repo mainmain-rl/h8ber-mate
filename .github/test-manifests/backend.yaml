@@ -1,0 +1,31 @@
+---
+# Light "backend" workload (nginx) to have something to schedule.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: h8ber-test
+  labels:
+    app: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:stable-alpine
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

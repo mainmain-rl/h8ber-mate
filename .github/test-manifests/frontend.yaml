@@ -1,0 +1,31 @@
+---
+# Light "frontend" workload (nginx) to have something to schedule.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: h8ber-test
+  labels:
+    app: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:stable-alpine
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

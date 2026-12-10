@@ -1,0 +1,12 @@
+---
+# Throwaway namespace used to exercise h8ber-mate schedules.
+# The h8ber-mate/enabled=true label is required for h8ber-mate to accept
+# schedules in this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: h8ber-test
+  labels:
+    app: h8ber-mate-test
+    name: h8ber-test
+    h8ber-mate/enabled: "true"

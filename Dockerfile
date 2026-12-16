@@ -18,7 +18,7 @@ WORKDIR /build
 COPY backend/pyproject.toml backend/uv.lock ./
 # Dependencies go into a plain directory put on PYTHONPATH rather than into a
 # venv: a venv points at the builder's interpreter path, which the runtime lacks.
-RUN uv export --frozen --no-dev --no-emit-project -o requirements.txt \
+RUN uv export --locked --no-dev --no-emit-project -o requirements.txt \
  && uv pip install --no-cache --compile-bytecode --target /app/deps -r requirements.txt
 # The runtime has no shell to create directories: prepare the SQLite folder here.
 RUN mkdir -p /app/data

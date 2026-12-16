@@ -181,3 +181,45 @@ async def test_deleting_schedule_keeps_deployment_down_for_another_active_schedu
     assert remaining is not None
     assert remaining.enabled is True
     assert remaining.is_scaled_down is True
+
+
+@pytest.mark.asyncio
+async def test_enabling_schedule_in_its_window_records_latest_replica_count(db_session):
+    """The deployment was resized after the schedule was created: restore the latest size, not the old one."""
+    db_session.add(
+        ScheduleDB(
+            id=1,
+            namespace="test-ns",
+            deployment_name="test-deployment",
+            scale_down_time="00:00",
+            scale_up_time="23:59",
+            enabled=False,
+            original_replicas=2,
+            is_scaled_down=False,
+        )
+    )
+    await db_session.commit()
+    k8s_client = MagicMock()
+    k8s_client.get_deployment_replicas.return_value = 5
+    current_user = {"email": "admin@example.com", "role": "admin", "allowed_namespaces": []}
+    fixed_now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    with (
+        patch("src.schedules.routes.datetime") as datetime_mock,
+        patch("src.schedules.routes.log_action", new_callable=AsyncMock),
+    ):
+        datetime_mock.now.return_value = fixed_now
+
+        await update_schedule(
+            1,
+            ScheduleUpdate(enabled=True),
+            make_request("PATCH", "/api/schedules/1"),
+            db_session,
+            current_user,
+            k8s_client,
+        )
+
+    k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
+    schedule = await db_session.get(ScheduleDB, 1)
+    assert schedule.is_scaled_down is True
+    assert schedule.original_replicas == 5

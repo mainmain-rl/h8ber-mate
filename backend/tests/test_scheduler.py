@@ -409,9 +409,10 @@ async def test_process_deployment_shared_state(mock_db_session, scheduler_servic
         mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
         # Both rows should reflect the shared deployment state.
         assert schedule1.is_scaled_down is True
-        assert schedule1.original_replicas == 3  # Keeps original value
+        # The live replica count (5) is recorded so it can be restored, and mirrored on every row.
+        assert schedule1.original_replicas == 5
         assert schedule2.is_scaled_down is True
-        assert schedule2.original_replicas == 3
+        assert schedule2.original_replicas == 5
 
 
 @pytest.mark.asyncio
@@ -505,3 +506,48 @@ async def test_process_deployment_stays_down_when_schedule_windows_overlap(mock_
     mock_k8s_client.scale_up.assert_not_called()
     assert night_schedule.is_scaled_down is True
     assert morning_schedule.is_scaled_down is True
+
+
+@pytest.mark.asyncio
+async def test_process_deployment_refreshes_replicas_on_each_scale_down(mock_db_session, scheduler_service):
+    """A deployment resized between two hibernations must be restored to its latest size."""
+    mock_k8s_client = MagicMock()
+    mock_k8s_client.get_deployment_replicas.return_value = 5
+    schedule = ScheduleDB(
+        id=1,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=True,
+        original_replicas=2,  # size recorded when the schedule was created
+        is_scaled_down=False,
+    )
+
+    await scheduler_service.process_deployment(mock_db_session, [schedule], "23:00", mock_k8s_client)
+    assert schedule.original_replicas == 5
+
+    await scheduler_service.process_deployment(mock_db_session, [schedule], "09:00", mock_k8s_client)
+    mock_k8s_client.scale_up.assert_called_once_with("test-ns", "test-deployment", 5)
+
+
+@pytest.mark.asyncio
+async def test_process_deployment_keeps_known_replicas_when_already_at_zero(mock_db_session, scheduler_service):
+    """If the deployment is already at 0 when hibernation starts, keep the last known size."""
+    mock_k8s_client = MagicMock()
+    mock_k8s_client.get_deployment_replicas.return_value = 0
+    schedule = ScheduleDB(
+        id=1,
+        namespace="test-ns",
+        deployment_name="test-deployment",
+        scale_down_time="22:00",
+        scale_up_time="08:00",
+        enabled=True,
+        original_replicas=3,
+        is_scaled_down=False,
+    )
+
+    await scheduler_service.process_deployment(mock_db_session, [schedule], "23:00", mock_k8s_client)
+
+    assert schedule.is_scaled_down is True
+    assert schedule.original_replicas == 3

@@ -304,7 +304,7 @@ async def update_schedule(
             # Get current replicas before scaling down
             current_replicas = await run_in_threadpool(k8s.get_deployment_replicas, schedule.namespace, schedule.deployment_name)
 
-            if original_replicas is None:
+            if original_replicas is None or current_replicas > 0:
                 original_replicas = current_replicas
 
             await run_in_threadpool(k8s.scale_down, schedule.namespace, schedule.deployment_name)

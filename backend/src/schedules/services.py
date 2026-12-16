@@ -153,8 +153,9 @@ class SchedulerService:
                     deployment_name,
                 )
 
-                # Save original replicas if not already saved
-                if original_replicas is None:
+                # Refresh the replica count to restore, unless the deployment is already at 0
+                # (e.g. scaled down manually), in which case keep the previously known value.
+                if original_replicas is None or current_replicas > 0:
                     original_replicas = current_replicas
 
                 # Scale down to 0

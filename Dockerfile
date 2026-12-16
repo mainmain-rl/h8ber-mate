@@ -8,20 +8,42 @@ RUN npm run build
 
 
 
-# Stage 2: Python Backend + Frontend Static Files
-FROM ghcr.io/astral-sh/uv:python3.13-alpine
+# Stage 2: Install backend dependencies
+# Debian trixie with Python 3.13: same glibc and Python minor version as the
+# distroless runtime below, so the compiled wheels (asyncpg, bcrypt,
+# cryptography, pydantic-core, uvloop...) load as-is there.
+FROM python:3.13-slim-trixie AS backend-builder
+COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /bin/uv
+WORKDIR /build
+COPY backend/pyproject.toml backend/uv.lock ./
+# Dependencies go into a plain directory put on PYTHONPATH rather than into a
+# venv: a venv points at the builder's interpreter path, which the runtime lacks.
+RUN uv export --frozen --no-dev --no-emit-project -o requirements.txt \
+ && uv pip install --no-cache --compile-bytecode --target /app/deps -r requirements.txt
+# The runtime has no shell to create directories: prepare the SQLite folder here.
+RUN mkdir -p /app/data
+
+
+
+# Stage 3: Runtime (distroless: no shell, no package manager, runs as uid 65532)
+FROM gcr.io/distroless/python3-debian13:nonroot
 
 WORKDIR /app
-COPY backend/pyproject.toml ./
-RUN uv sync --no-dev
+ENV PYTHONPATH=/app/deps \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+COPY --from=backend-builder /app/deps ./deps
 COPY backend/src ./src
 COPY backend/main.py ./
 COPY --from=frontend-builder /app/dist ./static
-RUN mkdir -p /data
+COPY --from=backend-builder --chown=65532:65532 /app/data ./data
 
 EXPOSE 8000
 
+# Exec form: there is no shell. An unreachable endpoint raises, so python exits non-zero.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" || exit 1
+  CMD ["/usr/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
 
-CMD ["uv", "run", "python", "main.py"]
+ENTRYPOINT ["/usr/bin/python3"]
+CMD ["main.py"]

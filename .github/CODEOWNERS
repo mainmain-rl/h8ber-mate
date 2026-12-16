@@ -1,0 +1,12 @@
+# Code owners are requested for review automatically. Once the "main" ruleset
+# requires code owner review, a change to these paths needs their approval.
+
+# Default owner for everything
+*                   @mainmain-rl
+
+# CI/CD, image build and deployment: changes here can publish images or leak tokens
+/.github/           @mainmain-rl
+/Dockerfile         @mainmain-rl
+/backend/Dockerfile @mainmain-rl
+/k8s/               @mainmain-rl
+/e2e/               @mainmain-rl

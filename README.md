@@ -52,9 +52,9 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 ### Production Ready
 - **All-in-one deployment**: Single Docker image with backend + frontend
 - **In-cluster execution**: Runs directly in your Kubernetes cluster
-- **SQLite backend**: Simple, reliable, no external database needed
-- **PostgreSQL support**: Production-ready, scalable option
-- **Persistent storage**: Survives pod restarts with PersistentVolume
+- **PostgreSQL backend**: The all-in-one manifest stores everything in a PostgreSQL StatefulSet
+- **SQLite option**: No external database needed for local runs (the default when `DB_TYPE` is unset)
+- **Persistent storage**: Schedules and users survive pod restarts (PostgreSQL on a PersistentVolume)
 - **Health checks**: Built-in liveness and readiness probes
 - **Minimal permissions**: RBAC with least privilege principle
 - **Multi-architecture**: Supports AMD64 and ARM64
@@ -74,7 +74,7 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 │  │  │   Backend    │        │   Frontend      │  │   │
 │  │  └──────┬───────┘        └─────────────────┘  │   │
 │  │         │                                     │   │
-│  │         ├─────────► SQLite Database           │   │
+│  │         ├─────────► PostgreSQL (StatefulSet)  │   │
 │  │         │            (PersistentVolume)       │   │
 │  │         │                                     │   │
 │  │  ┌──────▼────────┐                            │   │
@@ -95,7 +95,7 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 **Technology Stack**:
 - **Backend**: Python 3.13 + FastAPI + APScheduler
 - **Frontend**: React + TypeScript + Tailwind CSS
-- **Database**: SQLite (default) or PostgreSQL
+- **Database**: PostgreSQL (all-in-one manifest) or SQLite (default when `DB_TYPE` is unset)
 - **Kubernetes Client**: Official Python kubernetes client
 - **Container**: All-in-one Docker image (backend serves static frontend)
 
@@ -152,8 +152,9 @@ kubectl apply -f https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k
 This creates:
 - `h8ber-mate` namespace
 - ServiceAccount with RBAC permissions
-- PersistentVolumeClaim (1Gi for SQLite database)
-- Deployment (all-in-one image)
+- Secret with the PostgreSQL, admin and JWT credentials (change them before deploying)
+- PostgreSQL StatefulSet and Service, with a 1Gi PersistentVolume (`hostPath`) and its PersistentVolumeClaim
+- Deployment (all-in-one image, `DB_TYPE=postgresql`)
 - ClusterIP Service
 - (Optional) Ingress
 
@@ -192,6 +193,8 @@ helm install h8ber-mate h8ber-mate/h8ber-mate \
 
 ### Example: SQLite (default)
 
+The all-in-one manifest uses PostgreSQL. With SQLite in Kubernetes, mount a PersistentVolumeClaim at `/app/data` (the folder of `SQLITE_PATH`): without one, the database lives in the container and every pod restart loses all schedules and users.
+
 ```yaml
 apiVersion: v1
 kind: ConfigMap
@@ -208,37 +211,40 @@ data:
 
 ### Example: PostgreSQL
 
+This is what `k8s/all-in-one.yaml` does: the app container reads its PostgreSQL settings from the `h8ber-mate-secrets` Secret, and `DB_HOST` is the `postgres` Service in the same namespace.
+
 ```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: h8ber-mate-secret
-  namespace: h8ber-mate
-type: Opaque
-stringData:
-  db-password: "your-db-password"
-  admin-password: "your-secure-password"
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: h8ber-mate-config
-  namespace: h8ber-mate
-data:
-  DB_TYPE: "postgresql"
-  DB_HOST: "postgres.default.svc.cluster.local"
-  DB_PORT: "5432"
-  DB_USER: "h8ber-mate"
-  DB_DB: "h8ber-mate"
-  TIMEZONE: "America/New_York"
-  LOG_LEVEL: "INFO"
+env:
+  - name: DB_TYPE
+    value: "postgresql"   # without it, the app silently falls back to SQLite
+  - name: DB_HOST
+    value: "postgres"
+  - name: DB_PORT
+    value: "5432"
+  - name: DB_USER
+    valueFrom:
+      secretKeyRef:
+        name: h8ber-mate-secrets
+        key: POSTGRES_USER
+  - name: DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: h8ber-mate-secrets
+        key: POSTGRES_PASSWORD
+  - name: DB_DB
+    valueFrom:
+      secretKeyRef:
+        name: h8ber-mate-secrets
+        key: POSTGRES_DB
 ```
+
+On startup the app logs `Using PostgreSQL database at: postgres:5432/h8ber-mate`. `DB_USER` and `DB_PASSWORD` must not contain `@`.
 
 ### Resource Requirements
 
 - **CPU**: 100m (requests), 300m (limits)
 - **Memory**: 128Mi (requests), 256Mi (limits)
-- **Storage**: 100M PersistentVolume for SQLite database
+- **Storage**: 1Gi PersistentVolume for PostgreSQL
 
 ### RBAC Permissions
 
@@ -458,10 +464,15 @@ kubectl label namespace my-namespace h8ber-mate/enabled=true
 
 ### Reset Database (⚠️ deletes all schedules)
 
+Drop and recreate the PostgreSQL database while the app is stopped; on startup the app recreates its tables and the admin user from `ADMIN_EMAIL` / `ADMIN_PASSWORD`:
+
 ```bash
-kubectl delete pvc -n h8ber-mate h8ber-mate-data
-kubectl delete pod -n h8ber-mate -l app=h8ber-mate
+kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=0
+kubectl -n h8ber-mate exec postgres-0 -- sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=1
 ```
+
+Deleting the PersistentVolumeClaim does not erase the data: the PersistentVolume uses `persistentVolumeReclaimPolicy: Retain` and a `hostPath` on the node (`/mnt/data/postgres`).
 
 ---
 

@@ -4,6 +4,7 @@
 
 **Intelligent Kubernetes deployment hibernation scheduler**
 
+[![CI](https://github.com/mainmain-rl/h8ber-mate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mainmain-rl/h8ber-mate/actions/workflows/ci.yml)
 [![Build and Push Docker Images](https://github.com/mainmain-rl/h8ber-mate/actions/workflows/tagged-image-publisher.yaml/badge.svg)](https://github.com/mainmain-rl/h8ber-mate/actions/workflows/tagged-image-publisher.yaml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13+-blue.svg)](https://www.python.org/downloads/)

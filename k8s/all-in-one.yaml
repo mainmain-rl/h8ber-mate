@@ -136,14 +136,20 @@ spec:
               protocol: TCP
           env:
             - name: POSTGRES_USER
-              value: "h8ber-mate"
+              valueFrom:
+                secretKeyRef:
+                  name: h8ber-mate-secrets
+                  key: POSTGRES_USER
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: h8ber-mate-secrets
                   key: POSTGRES_PASSWORD
             - name: POSTGRES_DB
-              value: "h8ber-mate"
+              valueFrom:
+                secretKeyRef:
+                  name: h8ber-mate-secrets
+                  key: POSTGRES_DB
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:
@@ -225,7 +231,7 @@ spec:
       serviceAccountName: h8ber-mate-service-account
       initContainers:
         - name: wait-for-postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           command:
             - /bin/sh
             - -c
@@ -278,7 +284,10 @@ spec:
                   key: JWT_SECRET_KEY
             - name: ACCESS_TOKEN_EXPIRE_MINUTES
               value: "30"
-            # PostgreSQL connection
+            # Database: PostgreSQL (StatefulSet above). Without DB_TYPE the app falls back
+            # to SQLite inside the container and loses its data on every pod restart.
+            - name: DB_TYPE
+              value: "postgresql"
             - name: DB_HOST
               value: "postgres"
             - name: DB_PORT

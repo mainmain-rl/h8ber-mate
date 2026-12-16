@@ -5,6 +5,14 @@ on:
     branches:
       - "**"
   pull_request:
+  workflow_dispatch:
+  # Lets the image publishers run the full test suite before pushing an image.
+  workflow_call:
+    inputs:
+      e2e:
+        description: Run the Kubernetes (kind) end-to-end tests
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -13,54 +21,116 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  PYTHON_VERSION: "3.13"
+  UV_VERSION: "0.9.7"
+  NODE_VERSION: "22"
+
 jobs:
-  backend:
+  backend-lint:
+    name: Backend · lint
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          version: "0.9.7"
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
 
       - name: Install dependencies
         run: uv sync --locked --group dev
 
-      - name: Lint
-        run: uv run ruff check .
+      - name: Ruff
+        run: uv run ruff check --output-format=github .
 
-      - name: Test
-        run: uv run pytest
+  backend-tests:
+    name: Backend · tests (SQLite + PostgreSQL)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        # Same major version as k8s/all-in-one.yaml. Pulled through Google's Docker Hub
+        # mirror: anonymous Docker Hub pulls from shared runners are often rate-limited.
+        image: mirror.gcr.io/library/postgres:18-alpine
+        env:
+          POSTGRES_USER: h8ber-mate
+          POSTGRES_PASSWORD: h8ber-mate
+          POSTGRES_DB: h8ber-mate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U h8ber-mate"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Enables the PostgreSQL variant of tests/test_database_migration.py.
+      TEST_POSTGRES_URL: postgresql+asyncpg://h8ber-mate:h8ber-mate@localhost:5432/h8ber-mate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+
+      - name: Tests with coverage
+        run: >-
+          uv run pytest
+          --cov=src --cov-report=term-missing:skip-covered --cov-report=xml
+          --junitxml=junit.xml
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Backend coverage"
+            echo '```'
+            uv run coverage report --skip-covered --sort=cover 2>/dev/null | tail -n 25 || echo "no coverage data"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: |
+            backend/junit.xml
+            backend/coverage.xml
+          if-no-files-found: ignore
 
   frontend:
+    name: Frontend · lint & build
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -70,5 +140,96 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Build
+      - name: Type-check & build
         run: npm run build
+
+  e2e:
+    name: E2E · Kubernetes (kind)
+    needs: [backend-lint, backend-tests, frontend]
+    # ~5 min: skipped on plain pushes to work branches. Runs on pull requests, on main,
+    # on manual runs and before any image is published (workflow_call from the publishers).
+    if: >-
+      inputs.e2e
+      || github.event_name != 'push'
+      || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: h8ber-mate:e2e
+      KIND_CLUSTER: h8ber-e2e
+      E2E_API_URL: http://localhost:8000
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Anonymous Docker Hub pulls from shared runners are often rate-limited (429): route every
+      # docker.io pull (Docker daemon, buildkit, kind node image) through Google's mirror.
+      - name: Use a Docker Hub mirror
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{ .RegistryConfig.Mirrors }}'
+
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Build image (same Dockerfile as the published one)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=e2e
+          cache-to: type=gha,scope=e2e,mode=max
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: ${{ env.KIND_CLUSTER }}
+          config: e2e/kind-config.yaml
+          wait: 120s
+
+      - name: Deploy h8ber-mate and demo workload
+        run: e2e/deploy.sh "$IMAGE" "$KIND_CLUSTER"
+
+      - name: Port-forward the API
+        run: |
+          kubectl -n h8ber-mate port-forward svc/h8ber-mate 8000:80 > port-forward.log 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS "$E2E_API_URL/api/health" && exit 0
+            sleep 2
+          done
+          cat port-forward.log
+          exit 1
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Run end-to-end tests
+        run: >-
+          uv run --no-project --with pytest --with requests
+          pytest e2e -v --junitxml=e2e-junit.xml
+
+      - name: Dump cluster state
+        if: failure()
+        run: |
+          kubectl get all -A || true
+          kubectl -n h8ber-mate describe pods || true
+          kubectl -n h8ber-mate logs deployment/h8ber-mate --all-containers --tail=500 || true
+          kubectl -n e2e-apps get deployment demo -o yaml || true
+          cat port-forward.log || true
+
+      - name: Upload e2e report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: e2e-junit.xml
+          if-no-files-found: ignore

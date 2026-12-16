@@ -57,6 +57,7 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 - **Persistent storage**: Schedules and users survive pod restarts (PostgreSQL on a PersistentVolume)
 - **Health checks**: Built-in liveness and readiness probes
 - **Minimal permissions**: RBAC with least privilege principle
+- **Hardened image**: Distroless runtime (no shell, no package manager), runs as non-root with a read-only root filesystem
 - **Multi-architecture**: Supports AMD64 and ARM64
 - **GitOps friendly**: Automatic FluxCD/ArgoCD snooze labels
 
@@ -460,6 +461,15 @@ kubectl get namespace my-namespace -o jsonpath='{.metadata.labels.h8ber-mate/ena
 
 # Add if missing
 kubectl label namespace my-namespace h8ber-mate/enabled=true
+```
+
+### Debugging the Container
+
+The image is [distroless](https://github.com/GoogleContainerTools/distroless): it has no shell, so `kubectl exec ... -- sh` does not work. Attach an ephemeral debug container that shares the pod's process namespace instead:
+
+```bash
+POD=$(kubectl get pod -n h8ber-mate -l app=h8ber-mate -o name | head -n 1)
+kubectl debug -n h8ber-mate -it "$POD" --image=busybox:1.37 --target=h8ber-mate
 ```
 
 ### Reset Database (⚠️ deletes all schedules)

@@ -229,6 +229,9 @@ spec:
         app: h8ber-mate
     spec:
       serviceAccountName: h8ber-mate-service-account
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: wait-for-postgres
           image: postgres:18-alpine
@@ -251,6 +254,22 @@ spec:
         - name: h8ber-mate
           image: ghcr.io/mainmain-rl/h8ber-mate:latest
           imagePullPolicy: Always
+          # The image is distroless (no shell) and runs as the "nonroot" user (uid 65532).
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # Writable folder for the SQLite database (DB_TYPE=sqlite, the default).
+            - name: data
+              mountPath: /app/data
           ports:
             - name: http
               containerPort: 8000
@@ -335,6 +354,12 @@ spec:
             limits:
               memory: "256Mi"
               cpu: "300m"
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -28,8 +28,16 @@ RUN mkdir -p /app/data
 # Stage 3: Runtime (distroless: no shell, no package manager, runs as uid 65532)
 FROM gcr.io/distroless/python3-debian13:nonroot
 
+# Set by the image workflows (.github/workflows/_docker-image.yaml): the release
+# version (X.Y.Z, also for its X.Y.Z-rc.N candidate image) or a dev identifier.
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
 WORKDIR /app
-ENV PYTHONPATH=/app/deps \
+ENV APP_VERSION=${VERSION} \
+    PYTHONPATH=/app/deps \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 

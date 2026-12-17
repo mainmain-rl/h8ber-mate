@@ -98,6 +98,8 @@ class Settings(Database, Auth, SnoozeOptions, BaseSettings):
     """API settings."""
 
     # ENV
+    # Injected at image build time (Dockerfile ARG VERSION); "dev" when run from source.
+    APP_VERSION: str = "dev"
     PORT: int = 8000
     ENVIRONMENT: Environment = Environment.PRODUCTION
     LOG_LEVEL: LogLevel = LogLevel.INFO

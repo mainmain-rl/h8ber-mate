@@ -34,11 +34,11 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
@@ -77,11 +77,11 @@ jobs:
       # Enables the PostgreSQL variant of tests/test_database_migration.py.
       TEST_POSTGRES_URL: postgresql+asyncpg://h8ber-mate:h8ber-mate@localhost:5432/h8ber-mate
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-test-reports
           path: |
@@ -124,11 +124,11 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -144,92 +144,15 @@ jobs:
         run: npm run build
 
   e2e:
-    name: E2E · Kubernetes (kind)
+    name: E2E
     needs: [backend-lint, backend-tests, frontend]
     # ~5 min: skipped on plain pushes to work branches. Runs on pull requests, on main,
     # on manual runs and before any image is published (workflow_call from the publishers).
+    # A caller passing e2e: false (release.yaml, which tests the pushed candidate image
+    # itself) skips it; inputs.e2e is null when this workflow is not called.
     if: >-
-      inputs.e2e
-      || github.event_name != 'push'
-      || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      IMAGE: h8ber-mate:e2e
-      KIND_CLUSTER: h8ber-e2e
-      E2E_API_URL: http://localhost:8000
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      # Anonymous Docker Hub pulls from shared runners are often rate-limited (429): route every
-      # docker.io pull (Docker daemon, buildkit, kind node image) through Google's mirror.
-      - name: Use a Docker Hub mirror
-        run: |
-          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
-          sudo systemctl restart docker
-          docker info --format '{{ .RegistryConfig.Mirrors }}'
-
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-          buildkitd-config-inline: |
-            [registry."docker.io"]
-              mirrors = ["mirror.gcr.io"]
-
-      - name: Build image (same Dockerfile as the published one)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          load: true
-          tags: ${{ env.IMAGE }}
-          cache-from: type=gha,scope=e2e
-          cache-to: type=gha,scope=e2e,mode=max
-
-      - name: Create kind cluster
-        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
-        with:
-          cluster_name: ${{ env.KIND_CLUSTER }}
-          config: e2e/kind-config.yaml
-          wait: 120s
-
-      - name: Deploy h8ber-mate and demo workload
-        run: e2e/deploy.sh "$IMAGE" "$KIND_CLUSTER"
-
-      - name: Port-forward the API
-        run: |
-          kubectl -n h8ber-mate port-forward svc/h8ber-mate 8000:80 > port-forward.log 2>&1 &
-          for _ in $(seq 1 30); do
-            curl -fsS "$E2E_API_URL/api/health" && exit 0
-            sleep 2
-          done
-          cat port-forward.log
-          exit 1
-
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Run end-to-end tests
-        run: >-
-          uv run --no-project --with pytest --with requests
-          pytest e2e -v --junitxml=e2e-junit.xml
-
-      - name: Dump cluster state
-        if: failure()
-        run: |
-          kubectl get all -A || true
-          kubectl -n h8ber-mate describe pods || true
-          kubectl -n h8ber-mate logs deployment/h8ber-mate --all-containers --tail=500 || true
-          kubectl -n e2e-apps get deployment demo -o yaml || true
-          cat port-forward.log || true
-
-      - name: Upload e2e report
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: e2e-report
-          path: e2e-junit.xml
-          if-no-files-found: ignore
+      toJSON(inputs.e2e) != 'false'
+      && (inputs.e2e
+          || github.event_name != 'push'
+          || github.ref == 'refs/heads/main')
+    uses: ./.github/workflows/_e2e-kind.yaml

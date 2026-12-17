@@ -1,0 +1,229 @@
+name: Release
+
+# Automated release pipeline, started by merging the Release Please PR:
+#
+#   plan ─▶ ci ─▶ candidate ─────▶ e2e (kind) ──────▶ prerelease ──▶ promote
+#           lint, build, scan,     amd64 + arm64,      vX.Y.Z-rc.N    ⏸ manual approval
+#           unit  push X.Y.Z-rc.N  on the pushed       pre-release    (environment "production"),
+#           tests                  candidate digest                   then the SAME image digest
+#                                                                     is retagged X.Y.Z / X.Y / latest,
+#                                                                     tag vX.Y.Z + GitHub Release
+#
+# On every other push to main, `plan` finds that the manifest version is
+# already tagged and the run stops there.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to main replaces a candidate still waiting for approval: the
+# release is always cut from the latest main.
+concurrency:
+  group: release
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # read the "production" environment protection rules
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      rc: ${{ steps.plan.outputs.rc }}
+    steps:
+      - name: Checkout (with tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Is there a version to release?
+        id: plan
+        run: |
+          version="$(jq -r '."."' .release-please-manifest.json)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+            echo "v${version} is already released: nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last="$(git tag -l "v${version}-rc.*" | sed 's/.*-rc\.//' | sort -n | tail -n 1)"
+          rc="${version}-rc.$(( ${last:-0} + 1 ))"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "rc=${rc}" >> "$GITHUB_OUTPUT"
+          echo "### Releasing v${version} (candidate ${rc})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require a manual approval on the "production" environment
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Fail closed: without required reviewers, the promote job would
+          # publish without anyone approving it.
+          reviewers="$(gh api "repos/${GITHUB_REPOSITORY}/environments/production" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length' 2>/dev/null || echo 0)"
+          if [ "${reviewers:-0}" -lt 1 ]; then
+            echo "::error::The 'production' environment must exist with at least one required reviewer (Settings > Environments). Refusing to release."
+            exit 1
+          fi
+          echo "production environment: ${reviewers} required reviewer(s)"
+
+  ci:
+    name: Tests
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      # The end-to-end tests run below, on the pushed candidate image itself.
+      e2e: false
+
+  candidate:
+    needs: [plan, ci]
+    if: needs.plan.outputs.release == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_docker-image.yaml
+    with:
+      # Only the rc tag: X.Y.Z / X.Y / latest are added at promotion, on
+      # this exact digest. The image already reports the final version.
+      tags: |
+        type=raw,value=${{ needs.plan.outputs.rc }}
+      version: ${{ needs.plan.outputs.version }}
+
+  e2e:
+    name: E2E candidate
+    needs: [plan, candidate]
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Native runners: amd64 and arm64 (free for public repositories).
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    uses: ./.github/workflows/_e2e-kind.yaml
+    with:
+      image: ${{ needs.candidate.outputs.image }}@${{ needs.candidate.outputs.digest }}
+      runs-on: ${{ matrix.runner }}
+      expected-version: ${{ needs.plan.outputs.version }}
+
+  prerelease:
+    needs: [plan, candidate, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the validated candidate as a GitHub pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC: ${{ needs.plan.outputs.rc }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          IMAGE: ${{ needs.candidate.outputs.image }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if gh release view "v${RC}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v${RC} already exists"
+            exit 0
+          fi
+          cat > notes.md <<NOTES
+          Release candidate for **v${VERSION}**: lint, unit tests, Trivy scan and Kubernetes (kind) end-to-end tests (amd64 + arm64) passed.
+
+          - Image: \`${IMAGE}:${RC}\`
+          - Digest: \`${DIGEST}\`
+
+          Waiting for approval before promotion to v${VERSION}: ${RUN_URL}
+          NOTES
+          gh release create "v${RC}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v${RC}" --notes-file notes.md --prerelease --latest=false
+
+  promote:
+    needs: [plan, candidate, prerelease]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.plan.outputs.version }}
+    permissions:
+      contents: write
+      packages: write
+      issues: write
+      pull-requests: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      IMAGE: ${{ needs.candidate.outputs.image }}
+      DIGEST: ${{ needs.candidate.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote the tested image (retag, no rebuild)
+        run: |
+          minor="${VERSION%.*}"
+          docker buildx imagetools create \
+            --tag "${IMAGE}:${VERSION}" \
+            --tag "${IMAGE}:${minor}" \
+            --tag "${IMAGE}:latest" \
+            "${IMAGE}@${DIGEST}"
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
+      - name: Create tag v${{ needs.plan.outputs.version }} and the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v${VERSION} already exists"
+            exit 0
+          fi
+          # Release notes: this version's section of CHANGELOG.md (Release Please)
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "[" v "]") || $2 == v) { found = 1; next } }
+            found
+          ' CHANGELOG.md > notes.md 2>/dev/null || true
+          {
+            echo
+            echo "**Docker image:** \`${IMAGE}:${VERSION}\` (also \`${VERSION%.*}\` and \`latest\`)"
+            echo
+            echo "Digest: \`${DIGEST}\`"
+          } >> notes.md
+          gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v${VERSION}" --notes-file notes.md --latest
+
+      - name: Mark the release PR as tagged (unblocks Release Please)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prs="$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=closed&labels=autorelease:%20pending&per_page=100" \
+            --jq '.[] | select(.pull_request) | .number')"
+          for pr in $prs; do
+            echo "PR #${pr}: autorelease: pending -> autorelease: tagged"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${pr}/labels/autorelease:%20pending" >/dev/null || true
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${pr}/labels" -f "labels[]=autorelease: tagged" >/dev/null
+          done
+
+      - name: Summary
+        run: |
+          {
+            echo "### 🚀 v${VERSION} released"
+            echo "- Image: \`${IMAGE}:${VERSION}\`, \`${VERSION%.*}\`, \`latest\`"
+            echo "- Digest: \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

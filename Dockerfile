@@ -1,5 +1,5 @@
 # Stage 1: Build Frontend
-FROM node:22 AS frontend-builder
+FROM node:26 AS frontend-builder
 WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci

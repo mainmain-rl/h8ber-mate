@@ -27,6 +27,8 @@ TIMEZONE = ZoneInfo(os.getenv("E2E_TIMEZONE", "Europe/Paris"))
 # The scheduler ticks every minute: allow three ticks plus slack.
 SCHEDULER_TIMEOUT = int(os.getenv("E2E_SCHEDULER_TIMEOUT", "210"))
 INITIAL_REPLICAS = 2
+# Set by the release workflow: the version the candidate image must report on /api/health.
+EXPECTED_VERSION = os.getenv("E2E_EXPECTED_VERSION")
 
 
 def hhmm(offset_minutes: int = 0) -> str:
@@ -135,6 +137,8 @@ def test_health_and_frontend_are_served():
     health = requests.get(f"{API_URL}/api/health", timeout=10)
     assert health.status_code == 200
     assert health.json()["database"] == "connected"
+    if EXPECTED_VERSION:
+        assert health.json()["version"] == EXPECTED_VERSION
 
     index = requests.get(f"{API_URL}/", timeout=10)
     assert index.status_code == 200

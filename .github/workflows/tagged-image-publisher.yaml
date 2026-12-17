@@ -1,5 +1,12 @@
 name: Tagged image publisher (v*.*.*)
 
+# Manual fallback: triggered by a human pushing a vX.Y.Z (or vX.Y.Z-suffix
+# pre-release) tag. The normal path is release.yaml (Release Please PR ->
+# candidate -> approval -> promotion); the tags it creates use the default
+# token and do not trigger this workflow.
+#
+# Runs the tests, builds/scans/pushes the image, then creates the matching
+# GitHub Release, so a tag never ends up without its release.
 on:
   push:
     tags:
@@ -9,60 +16,52 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-    ci:
-        name: Tests
-        uses: ./.github/workflows/ci.yml
-        permissions:
-            contents: read
+  ci:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
 
-    build-and-push:
-        needs: ci
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            packages: write
+  image:
+    needs: ci
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/_docker-image.yaml
+    with:
+      # X.Y.Z and X.Y; "latest" is added automatically (flavor latest=auto)
+      # for non-pre-release versions only. Pre-releases (vX.Y.Z-dev) only
+      # get their full version tag.
+      tags: |
+        type=semver,pattern={{version}}
+        type=semver,pattern={{major}}.{{minor}}
+      version: ${{ github.ref_name }}
 
-        steps:
-        - name: Checkout repository
-          uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-          with:
-            persist-credentials: false
-
-        - name: Set up QEMU
-          uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-        - name: Set up Docker Buildx
-          uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-        - name: Login to GitHub Container Registry
-          uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-          with:
-            registry: ghcr.io
-            username: ${{ github.actor }}
-            password: ${{ secrets.GITHUB_TOKEN }}
-
-        - name: Set image tags
-          id: image-tags
-          env:
-            IMAGE_NAME: ghcr.io/${{ github.repository }}
-            VERSION: ${{ github.ref_name }}
-          run: |
-            {
-              echo "tags<<EOF"
-              echo "$IMAGE_NAME:$VERSION"
-              if [[ "$VERSION" != *-* ]]; then
-                echo "$IMAGE_NAME:latest"
-              fi
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-
-        - name: Build and push Docker image
-          uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-          with:
-            context: .
-            platforms: linux/amd64,linux/arm64
-            push: true
-            tags: ${{ steps.image-tags.outputs.tags }}
-            cache-from: type=gha
-            cache-to: type=gha,mode=max
+  release:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ needs.image.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, nothing to do."
+            exit 0
+          fi
+          notes="Docker image: \`${IMAGE}:${TAG#v}\` (digest \`${DIGEST}\`)"
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes --notes "$notes")
+          if [[ "$TAG" == *-* ]]; then
+            args+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" "${args[@]}"

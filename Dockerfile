@@ -12,7 +12,7 @@ RUN npm run build
 # Debian trixie with Python 3.13: same glibc and Python minor version as the
 # distroless runtime below, so the compiled wheels (asyncpg, bcrypt,
 # cryptography, pydantic-core, uvloop...) load as-is there.
-FROM python:3.13-slim-trixie AS backend-builder
+FROM python:3.15-slim-trixie AS backend-builder
 COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /bin/uv
 WORKDIR /build
 COPY backend/pyproject.toml backend/uv.lock ./

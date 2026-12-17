@@ -5,6 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.shared.database import get_db
+from src.shared.settings import settings
 
 router = APIRouter(tags=["health"])
 
@@ -22,7 +23,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         # Check database connection
         await db.execute(text("SELECT 1"))
 
-        return {"status": "healthy", "database": "connected"}
+        return {"status": "healthy", "database": "connected", "version": settings.APP_VERSION}
     except Exception as e:
         return {"status": "unhealthy", "database": "error", "error": str(e)}, 500
 

@@ -1,0 +1,137 @@
+# Reusable workflow: end-to-end tests of h8ber-mate in a kind Kubernetes cluster.
+#
+# - Called by ci.yml without `image`: the image is built from the checked-out sources.
+# - Called by release.yaml with `image` (a pushed candidate, by digest): that exact image is
+#   pulled for the runner's architecture and tested, so what gets promoted is what was tested.
+#
+# The job inherits the caller's permissions: a caller passing `image` must grant packages: read.
+name: E2E (kind)
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image to test (e.g. ghcr.io/owner/repo@sha256:...). Empty = build from source.
+        type: string
+        default: ""
+      runs-on:
+        description: Runner label (ubuntu-latest = amd64, ubuntu-24.04-arm = arm64)
+        type: string
+        default: ubuntu-latest
+      expected-version:
+        description: Version the image must report on /api/health. Empty = not checked.
+        type: string
+        default: ""
+
+env:
+  PYTHON_VERSION: "3.13"
+  UV_VERSION: "0.9.7"
+
+jobs:
+  e2e:
+    name: E2E · Kubernetes (kind, ${{ inputs.runs-on }})
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 30
+    env:
+      IMAGE: h8ber-mate:e2e
+      KIND_CLUSTER: h8ber-e2e
+      E2E_API_URL: http://localhost:8000
+      E2E_EXPECTED_VERSION: ${{ inputs.expected-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Anonymous Docker Hub pulls from shared runners are often rate-limited (429): route every
+      # docker.io pull (Docker daemon, buildkit, kind node image) through Google's mirror.
+      - name: Use a Docker Hub mirror
+        run: |
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{ .RegistryConfig.Mirrors }}'
+
+      # --- Image built from source (CI) -------------------------------------------------------
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: inputs.image == ''
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Build image (same Dockerfile as the published one)
+        if: inputs.image == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=e2e
+          cache-to: type=gha,scope=e2e,mode=max
+
+      # --- Pushed candidate image (release) ---------------------------------------------------
+      - name: Log in to GHCR
+        if: inputs.image != ''
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Load the candidate image (runner architecture)
+        if: inputs.image != ''
+        env:
+          CANDIDATE: ${{ inputs.image }}
+        run: |
+          # A FROM-only build stores just the runner's platform of the multi-arch candidate as a
+          # plain local image (no layer is added), which `kind load` can import.
+          echo "FROM ${CANDIDATE}" | docker buildx build --load --tag "$IMAGE" -
+          docker image inspect "$IMAGE" --format 'Loaded {{.Os}}/{{.Architecture}} image, version label {{index .Config.Labels "org.opencontainers.image.version"}}'
+
+      # --- Tests ------------------------------------------------------------------------------
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: ${{ env.KIND_CLUSTER }}
+          config: e2e/kind-config.yaml
+          wait: 120s
+
+      - name: Deploy h8ber-mate and demo workload
+        run: e2e/deploy.sh "$IMAGE" "$KIND_CLUSTER"
+
+      - name: Port-forward the API
+        run: |
+          kubectl -n h8ber-mate port-forward svc/h8ber-mate 8000:80 > port-forward.log 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -fsS "$E2E_API_URL/api/health" && exit 0
+            sleep 2
+          done
+          cat port-forward.log
+          exit 1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Run end-to-end tests
+        run: >-
+          uv run --no-project --with pytest --with requests
+          pytest e2e -v --junitxml=e2e-junit.xml
+
+      - name: Dump cluster state
+        if: failure()
+        run: |
+          kubectl get all -A || true
+          kubectl -n h8ber-mate describe pods || true
+          kubectl -n h8ber-mate logs deployment/h8ber-mate --all-containers --tail=500 || true
+          kubectl -n e2e-apps get deployment demo -o yaml || true
+          cat port-forward.log || true
+
+      - name: Upload e2e report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report-${{ runner.arch }}
+          path: e2e-junit.xml
+          if-no-files-found: ignore

@@ -1,7 +1,7 @@
 """Settings Module."""
 
 import uuid
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import PostgresDsn, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,7 +14,7 @@ class Labels:
     NAMESPACE_LABEL_VALUE = "true"
 
 
-class Environment(str, Enum):
+class Environment(StrEnum):
     """ENUM Environments."""
 
     DEVELOPMENT = "development"
@@ -22,7 +22,7 @@ class Environment(str, Enum):
     PRODUCTION = "production"
 
 
-class LogLevel(str, Enum):
+class LogLevel(StrEnum):
     """ENUM LogLevel."""
 
     DEBUG = "DEBUG"
@@ -50,7 +50,7 @@ class SnoozeOptions(BaseSettings):
     ARGOCD_OPTION: bool = False
 
 
-class DatabaseType(str, Enum):
+class DatabaseType(StrEnum):
     """ENUM Database Types."""
 
     SQLITE = "sqlite"

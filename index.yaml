@@ -1,0 +1,23 @@
+apiVersion: v1
+entries:
+  h8ber-mate:
+  - apiVersion: v2
+    appVersion: 0.2.1
+    created: "2026-12-23T15:02:11.575198719Z"
+    description: Kubernetes deployment hibernation scheduler (scale deployments to
+      0 on a time schedule)
+    digest: 620369c0c662b4f31a2d73b8290b877247f6941b405505ab4b3f1271b0ec8e25
+    home: https://github.com/mainmain-rl/h8ber-mate
+    keywords:
+    - kubernetes
+    - scheduler
+    - hibernation
+    - cost-optimization
+    name: h8ber-mate
+    sources:
+    - https://github.com/mainmain-rl/h8ber-mate
+    type: application
+    urls:
+    - https://mainmain-rl.github.io/h8ber-mate/h8ber-mate-0.2.1.tgz
+    version: 0.2.1
+generated: "2026-12-23T15:02:11.574303206Z"

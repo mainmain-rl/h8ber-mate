@@ -4,9 +4,9 @@ import datetime
 import secrets
 
 import bcrypt
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,7 +96,7 @@ async def verify_token(
             "role": role,
             "auth_type": "jwt",
         }
-    except JWTError:
+    except jwt.PyJWTError:
         raise credentials_exception
 
 

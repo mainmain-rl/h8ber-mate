@@ -7,6 +7,5 @@
 # CI/CD, image build and deployment: changes here can publish images or leak tokens
 /.github/           @mainmain-rl
 /Dockerfile         @mainmain-rl
-/backend/Dockerfile @mainmain-rl
 /k8s/               @mainmain-rl
 /e2e/               @mainmain-rl

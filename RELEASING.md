@@ -13,10 +13,6 @@ release PR merged ─▶ tests ─▶ candidate X.Y.Z-rc.N ─▶ e2e (kind, amd
 3. **Approve:** the `promote` job waits for a reviewer of the `production` environment (Actions → the run → *Review deployments*). You can deploy `ghcr.io/mainmain-rl/h8ber-mate:X.Y.Z-rc.N` and try it first. Rejecting stops the release; the next push to `main` builds a new candidate (`rc.N+1`).
 4. **Promotion:** on approval, the **same image digest** is retagged `X.Y.Z`, `X.Y` and `latest` (no rebuild), tag `vX.Y.Z` and its GitHub Release (notes from `CHANGELOG.md`) are created, and the release PR is labelled `autorelease: tagged`.
 
-## One-time setup
-
-You need an environment `production` with at least one required reviewer and deployments limited to `main` (the workflow refuses to release otherwise), and a `RELEASE_PLEASE_TOKEN` secret (fine-grained PAT or GitHub App token with Contents + Pull requests read/write) so the release PR triggers the CI checks.
-
 ## Manual fallback
 
 Pushing a tag `vX.Y.Z` (or `vX.Y.Z-suffix` for a pre-release) still runs `tagged-image-publisher`, which tests, builds, publishes and creates the GitHub Release. Tags created by the `release` workflow use the default token and do not trigger it.

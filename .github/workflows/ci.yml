@@ -320,6 +320,17 @@ jobs:
           after=$(kubectl -n h8ber-mate get secret h8ber-mate -o jsonpath='{.data.JWT_SECRET_KEY}')
           test "$before" = "$after"
 
+      - name: Reinstall finds the existing data and credentials
+        run: |
+          before=$(kubectl -n h8ber-mate get secret h8ber-mate -o jsonpath='{.data.JWT_SECRET_KEY}')
+          helm uninstall h8ber-mate --namespace h8ber-mate --wait --timeout 5m
+          helm install h8ber-mate charts/h8ber-mate --namespace h8ber-mate \
+            -f "charts/h8ber-mate/ci/${{ matrix.database }}-values.yaml" \
+            --set image.repository=h8ber-mate --set image.tag=e2e --set image.pullPolicy=Never \
+            --wait --timeout 5m
+          after=$(kubectl -n h8ber-mate get secret h8ber-mate -o jsonpath='{.data.JWT_SECRET_KEY}')
+          test "$before" = "$after"
+
       - name: Dump cluster state
         if: failure()
         run: |

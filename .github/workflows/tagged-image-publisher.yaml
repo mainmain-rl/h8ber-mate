@@ -48,8 +48,9 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # push the gh-pages branch
       packages: write
+      pages: read # warn when GitHub Pages is off
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +66,19 @@ jobs:
           helm package charts/h8ber-mate --version "$version" --app-version "$version" -d dist
           echo "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           helm push "dist/h8ber-mate-${version}.tgz" "oci://${IMAGE%/*}/charts"
+
+      - name: Publish the chart to the Helm repository (GitHub Pages)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh auth setup-git
+          pages="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          scripts/publish-helm-repo.sh "dist/h8ber-mate-${TAG#v}.tgz" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$pages"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/pages" > /dev/null 2>&1; then
+            echo "::warning::GitHub Pages is off: 'helm repo add' will not work until it serves the gh-pages branch (Settings > Pages)."
+          fi
 
   release:
     needs: [image, chart]

@@ -7,7 +7,7 @@ name: Release
 #           unit  push X.Y.Z-rc.N  on the pushed       pre-release    (environment "production"),
 #           tests                  candidate digest                   then the SAME image digest
 #                                                                     is retagged X.Y.Z / X.Y / latest,
-#                                                                     Helm chart pushed to GHCR,
+#                                                                     Helm chart pushed to GHCR + gh-pages,
 #                                                                     tag vX.Y.Z + GitHub Release
 #
 # On every other push to main, `plan` finds that the manifest version is
@@ -155,6 +155,7 @@ jobs:
       name: production
       url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.plan.outputs.version }}
     permissions:
+      pages: read # warn when GitHub Pages is off
       contents: write
       packages: write
       issues: write
@@ -235,6 +236,18 @@ jobs:
             gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${pr}/labels/autorelease:%20pending" >/dev/null || true
             gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${pr}/labels" -f "labels[]=autorelease: tagged" >/dev/null
           done
+
+      - name: Publish the chart to the Helm repository (GitHub Pages)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          pages="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}"
+          scripts/publish-helm-repo.sh "dist/h8ber-mate-${VERSION}.tgz" \
+            "https://github.com/${GITHUB_REPOSITORY}.git" "$pages"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/pages" > /dev/null 2>&1; then
+            echo "::warning::GitHub Pages is off: 'helm repo add' will not work until it serves the gh-pages branch (Settings > Pages)."
+          fi
 
       - name: Summary
         run: |

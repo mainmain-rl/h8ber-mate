@@ -6,7 +6,7 @@ This guide deploys h8ber-mate into a Kubernetes cluster. For the settings you ca
 
 - Kubernetes cluster (v1.21+)
 - `kubectl` configured to access your cluster
-- Helm 3.8+ (OCI registry support) for the Helm chart
+- Helm 3.14+ for the Helm chart
 - Cluster-admin permissions (for the initial RBAC setup)
 
 ## Quick start
@@ -22,11 +22,13 @@ kubectl label namespace my-staging-namespace h8ber-mate/enabled=true
 
 ### 2. Deploy h8ber-mate
 
-Install the Helm chart from GitHub Container Registry, pinned to a release:
+Add the Helm repository, then install the chart pinned to a release:
 
 ```bash
+helm repo add h8ber-mate https://mainmain-rl.github.io/h8ber-mate
+helm repo update
 VERSION=0.2.1 # x-release-please-version
-helm install h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate \
+helm install h8ber-mate h8ber-mate/h8ber-mate \
   --version "$VERSION" \
   --namespace h8ber-mate --create-namespace
 ```
@@ -62,21 +64,32 @@ See [USAGE.md](USAGE.md) for more.
 
 ## Helm chart
 
-The chart lives in [`charts/h8ber-mate`](charts/h8ber-mate) and is published with each release as
-`oci://ghcr.io/mainmain-rl/charts/h8ber-mate`, with the same version as the app. It always runs
+The chart lives in [`charts/h8ber-mate`](charts/h8ber-mate) and is published with each release, with the same version as the app. It always runs
 **one replica**: the scheduler runs inside the pod, so a second replica would run every schedule twice.
 
-Pass your settings with `-f my-values.yaml` or `--set`. To see every value of a version:
+Pass your settings with `-f my-values.yaml` or `--set`. To list the versions and see the values of one:
 
 ```bash
-helm show values oci://ghcr.io/mainmain-rl/charts/h8ber-mate --version "$VERSION"
+helm search repo h8ber-mate --versions   # every published version
+helm show values h8ber-mate/h8ber-mate --version "$VERSION"
 ```
 
 The admin password and the JWT signing key are generated on install and kept on upgrades. Upgrade with:
 
 ```bash
-helm upgrade h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate --version <new version> \
-  --namespace h8ber-mate --reuse-values
+helm repo update
+helm upgrade h8ber-mate h8ber-mate/h8ber-mate --version <new version> \
+  --namespace h8ber-mate --reset-then-reuse-values
+```
+
+`helm uninstall` keeps the generated Secrets and the database volume, so reinstalling under the same
+release name finds the data again. Delete them by hand to start from scratch.
+
+The same chart is also in GitHub Container Registry, which needs no `helm repo add`:
+
+```bash
+helm install h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate --version "$VERSION" \
+  --namespace h8ber-mate --create-namespace
 ```
 
 ### Choosing the database

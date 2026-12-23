@@ -107,7 +107,8 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 kubectl label namespace my-dev-namespace h8ber-mate/enabled=true
 
 # 2. Install the Helm chart, pinned to a release (database options: see INSTALLING.md)
-helm install h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate \
+helm repo add h8ber-mate https://mainmain-rl.github.io/h8ber-mate
+helm install h8ber-mate h8ber-mate/h8ber-mate \
   --version 0.2.1 --namespace h8ber-mate --create-namespace # x-release-please-version
 
 # 3. Open the UI at http://localhost:8000

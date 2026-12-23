@@ -20,7 +20,8 @@
     ".": {
       "extra-files": [
         { "type": "yaml", "path": "charts/h8ber-mate/Chart.yaml", "jsonpath": "$.version" },
-        { "type": "yaml", "path": "charts/h8ber-mate/Chart.yaml", "jsonpath": "$.appVersion" }
+        { "type": "yaml", "path": "charts/h8ber-mate/Chart.yaml", "jsonpath": "$.appVersion" },
+        { "type": "generic", "path": "charts/h8ber-mate/README.md" }
       ]
     }
   }

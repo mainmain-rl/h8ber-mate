@@ -14,7 +14,27 @@ would execute every schedule twice.
 
 ## Install
 
-From a clone of the repository:
+The chart is published to GitHub Container Registry with each release, under the same version
+as the app. Pin the version you want:
+
+```bash
+VERSION=0.2.1 # x-release-please-version
+helm install h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate \
+  --version "$VERSION" \
+  --namespace h8ber-mate --create-namespace
+```
+
+Pass your settings with `-f my-values.yaml` or `--set`, for example
+`--set database.type=postgresql`. To see every value of a version:
+
+```bash
+helm show values oci://ghcr.io/mainmain-rl/charts/h8ber-mate --version "$VERSION"
+```
+
+Upgrade to a newer release with `helm upgrade h8ber-mate oci://ghcr.io/mainmain-rl/charts/h8ber-mate --version <new version> --namespace h8ber-mate --reuse-values`.
+
+The first published chart comes with the first release after the chart was added. Until then, or
+to test unreleased changes, install from a clone of the repository:
 
 ```bash
 helm install h8ber-mate ./charts/h8ber-mate --namespace h8ber-mate --create-namespace

@@ -37,3 +37,7 @@ frontend/build/
 backend/static/
 
 .DS_Store
+
+# Coverage data
+.coverage
+coverage.xml

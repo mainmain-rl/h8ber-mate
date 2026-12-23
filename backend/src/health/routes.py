@@ -1,6 +1,7 @@
 """Health check endpoints for liveness and readiness probes."""
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +26,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 
         return {"status": "healthy", "database": "connected", "version": settings.APP_VERSION}
     except Exception as e:
-        return {"status": "unhealthy", "database": "error", "error": str(e)}, 500
+        return JSONResponse(status_code=500, content={"status": "unhealthy", "database": "error", "error": str(e)})
 
 
 @router.get("/ready")
@@ -39,7 +40,7 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
 
         return {"status": "ready", "database": "connected"}
     except Exception as e:
-        return {"status": "not_ready", "database": "error", "error": str(e)}, 503
+        return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error", "error": str(e)})
 
 
 @router.get("/live")

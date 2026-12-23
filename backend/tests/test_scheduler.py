@@ -551,3 +551,47 @@ async def test_process_deployment_keeps_known_replicas_when_already_at_zero(mock
 
     assert schedule.is_scaled_down is True
     assert schedule.original_replicas == 3
+
+
+def test_scheduler_start_and_stop_are_idempotent():
+    """Starting or stopping twice only touches APScheduler once."""
+    service = SchedulerService()
+    service.scheduler = MagicMock()
+
+    service.start()
+    service.start()
+    assert service.is_running is True
+    service.scheduler.add_job.assert_called_once()
+    service.scheduler.start.assert_called_once()
+
+    service.stop()
+    service.stop()
+    assert service.is_running is False
+    service.scheduler.shutdown.assert_called_once()
+
+
+def test_get_scheduler_is_a_singleton(monkeypatch):
+    from src.schedules import services
+
+    monkeypatch.setattr(services, "scheduler_service", None)
+    assert services.get_scheduler() is services.get_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_check_schedules_uses_own_session_and_rolls_back_on_error(monkeypatch):
+    """Without injected dependencies it builds its own client, clock and session."""
+    from src.schedules import services
+
+    session = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+    session.rollback = AsyncMock()
+    monkeypatch.setattr(services, "AsyncSessionLocal", lambda: session)
+    k8s_factory = MagicMock()
+    monkeypatch.setattr(services, "K8sClient", k8s_factory)
+
+    await SchedulerService().check_schedules()
+
+    k8s_factory.assert_called_once()
+    session.rollback.assert_awaited_once()

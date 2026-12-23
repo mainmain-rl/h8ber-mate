@@ -222,7 +222,7 @@ async def verify_and_get_user_from_refresh_token(db: AsyncSession, refresh_token
     from src.shared.database.models import get_current_time
 
     # Get all non-revoked refresh tokens
-    result = await db.execute(select(RefreshTokenDB).where(not RefreshTokenDB.is_revoked))
+    result = await db.execute(select(RefreshTokenDB).where(RefreshTokenDB.is_revoked.is_(False)))
     potential_tokens = result.scalars().all()
 
     # Verify the token against each potential match
@@ -254,7 +254,7 @@ async def revoke_refresh_token(db: AsyncSession, refresh_token: str) -> bool:
         True if token was revoked, False if not found
     """
     # Get all non-revoked refresh tokens
-    result = await db.execute(select(RefreshTokenDB).where(not RefreshTokenDB.is_revoked))
+    result = await db.execute(select(RefreshTokenDB).where(RefreshTokenDB.is_revoked.is_(False)))
     potential_tokens = result.scalars().all()
 
     # Find and revoke the matching token

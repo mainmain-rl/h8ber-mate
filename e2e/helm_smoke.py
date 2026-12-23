@@ -56,9 +56,7 @@ def port_forward(namespace: str, service: str):
 
 
 def login(url: str) -> requests.Session:
-    response = requests.post(
-        f"{url}/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}, timeout=30
-    )
+    response = requests.post(f"{url}/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}, timeout=30)
     assert response.status_code == 200, response.text
     session = requests.Session()
     session.headers["Authorization"] = f"Bearer {response.json()['access_token']}"

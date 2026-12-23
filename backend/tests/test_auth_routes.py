@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 
-from jose import jwt
+import jwt
 from sqlalchemy import select
 
 from src.shared.auth import auth_simple

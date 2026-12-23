@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import jwt
 import pytest
-from jose import jwt
 
 from src.shared.auth.auth_simple import create_access_token, get_current_user
 from src.shared.database.database import hash_password, verify_password

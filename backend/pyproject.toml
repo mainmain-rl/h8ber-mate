@@ -12,7 +12,11 @@ keywords = ["kubernetes", "scheduler", "devops", "automation", "finops", "deploy
 
 dependencies = [
     "fastapi>=0.115.5",
-    "uvicorn[standard]>=0.32.1",
+    # Plain uvicorn plus the two speedups it uses in production; the [standard]
+    # extra also pulls watchfiles (only for --reload) and websockets (unused).
+    "uvicorn>=0.32.1",
+    "uvloop>=0.21.0; sys_platform != 'win32'",
+    "httptools>=0.6.4",
     "sqlalchemy>=2.0.36",
     "kubernetes>=31.0.0",
     "pydantic[email]>=2.10.3",
@@ -22,7 +26,7 @@ dependencies = [
     "asyncpg>=0.30.0",
     "aiosqlite>=0.20.0",
     "greenlet>=3.0.0",
-    "python-jose[cryptography]>=3.3.0",
+    "pyjwt>=2.10.0",
     "bcrypt>=4.0.0",
     "python-multipart>=0.0.9",
     "pytz>=2025.2",

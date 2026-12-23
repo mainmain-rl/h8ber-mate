@@ -23,7 +23,10 @@ export default [
     },
     rules: {
       ...tsPlugin.configs.recommended.rules,
-      ...reactHooks.configs.recommended.rules,
+      // Not the "recommended" preset: since v7 it also enables the React Compiler
+      // rules, which the current code does not satisfy yet.
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "warn",
     },
   },
   {

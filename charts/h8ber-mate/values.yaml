@@ -1,0 +1,189 @@
+# Default values for h8ber-mate.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/mainmain-rl/h8ber-mate
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Application settings (passed to the container as environment variables).
+config:
+  environment: production
+  logLevel: INFO
+  debug: false
+  # Timezone used to read schedule times (e.g. Europe/Paris, US/Central).
+  timezone: Europe/Paris
+  accessTokenExpireMinutes: 30
+  # Add the FluxCD / ArgoCD "snooze" labels when hibernating a deployment.
+  fluxcdOption: false
+  argocdOption: false
+
+# Extra environment variables for the h8ber-mate container.
+extraEnv: []
+
+auth:
+  adminEmail: admin@example.com
+  # Left empty, a random password is generated on install and kept on upgrades.
+  # Read it with: kubectl get secret <release>-h8ber-mate -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d
+  adminPassword: ""
+  # Left empty, a random key is generated on install and kept on upgrades.
+  jwtSecretKey: ""
+  # Use an existing Secret instead. It must hold the keys ADMIN_EMAIL, ADMIN_PASSWORD
+  # and JWT_SECRET_KEY. adminEmail, adminPassword and jwtSecretKey are then ignored.
+  existingSecret: ""
+
+database:
+  # One of:
+  #   sqlite             - a SQLite file in the pod, on a PersistentVolumeClaim (single replica)
+  #   postgresql         - a PostgreSQL StatefulSet deployed by this chart, in the cluster
+  #   externalPostgresql - a PostgreSQL server you already run, in or outside the cluster
+  type: sqlite
+
+  sqlite:
+    persistence:
+      # Disabled, the database lives in an emptyDir and is lost when the pod is replaced.
+      enabled: true
+      # Use an existing PVC instead of creating one.
+      existingClaim: ""
+      # "" uses the cluster's default StorageClass. "-" sets storageClassName: "".
+      storageClass: ""
+      accessModes:
+        - ReadWriteOnce
+      size: 1Gi
+      annotations: {}
+
+  # In-cluster PostgreSQL (database.type: postgresql).
+  postgresql:
+    image:
+      repository: postgres
+      tag: 18-alpine
+      pullPolicy: IfNotPresent
+    auth:
+      username: h8ber-mate
+      database: h8ber-mate
+      # Left empty, a random password is generated on install and kept on upgrades.
+      # The application refuses passwords containing "@".
+      password: ""
+      # Use an existing Secret for the password instead.
+      existingSecret: ""
+      existingSecretPasswordKey: password
+    persistence:
+      enabled: true
+      # "" uses the cluster's default StorageClass. "-" sets storageClassName: "".
+      storageClass: ""
+      accessModes:
+        - ReadWriteOnce
+      size: 1Gi
+      annotations: {}
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
+  # External PostgreSQL (database.type: externalPostgresql).
+  external:
+    host: ""
+    port: 5432
+    username: h8ber-mate
+    database: h8ber-mate
+    # The application refuses usernames and passwords containing "@".
+    password: ""
+    # Use an existing Secret for the password instead.
+    existingSecret: ""
+    existingSecretPasswordKey: password
+
+  # With PostgreSQL, an init container waits for the server to accept connections.
+  waitForDatabase:
+    enabled: true
+    image:
+      repository: postgres
+      tag: 18-alpine
+      pullPolicy: IfNotPresent
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+rbac:
+  # ClusterRole and ClusterRoleBinding to read namespaces and scale deployments.
+  create: true
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# The image is distroless (no shell) and runs as the "nonroot" user (uid 65532).
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: h8ber-mate.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: h8ber-mate-tls
+  #    hosts:
+  #      - h8ber-mate.local
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 300m
+    memory: 256Mi
+
+livenessProbe:
+  httpGet:
+    path: /api/health
+    port: http
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /api/health
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

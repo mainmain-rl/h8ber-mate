@@ -1,0 +1,5 @@
+# CI: PostgreSQL StatefulSet deployed by the chart.
+auth:
+  adminPassword: ChangeThisAdminPassword123!
+database:
+  type: postgresql

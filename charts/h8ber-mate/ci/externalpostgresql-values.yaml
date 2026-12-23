@@ -1,0 +1,13 @@
+# CI: PostgreSQL deployed outside the release (e2e/helm-external-postgres.yaml), with its
+# password in a Secret the release does not own.
+auth:
+  adminPassword: ChangeThisAdminPassword123!
+database:
+  type: externalPostgresql
+  external:
+    host: postgres.external-db.svc.cluster.local
+    port: 5432
+    username: h8ber-mate
+    database: h8ber-mate
+    existingSecret: external-db
+    existingSecretPasswordKey: password

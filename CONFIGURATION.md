@@ -30,6 +30,8 @@ Always set `JWT_SECRET_KEY` in production: with the random default, every restar
 
 ## Database
 
+With the Helm chart, pick the database with `database.type` (`sqlite`, `postgresql` or `externalPostgresql`): the chart sets the variables below for you. See [Choosing the database](INSTALLING.md#choosing-the-database). The rest of this section is for the all-in-one manifest or your own manifests.
+
 ### PostgreSQL (all-in-one manifest)
 
 This is what `k8s/all-in-one.yaml` does: the app container reads its PostgreSQL settings from the `h8ber-mate-secrets` Secret, and `DB_HOST` is the `postgres` Service in the same namespace.

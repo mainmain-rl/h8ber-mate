@@ -1,0 +1,25 @@
+{{- $p := .Values.database.sqlite.persistence }}
+{{- if and (eq .Values.database.type "sqlite") $p.enabled (not $p.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "h8ber-mate.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "h8ber-mate.labels" . | nindent 4 }}
+  annotations:
+    # Keeps the SQLite database when the release is uninstalled.
+    helm.sh/resource-policy: keep
+    {{- with $p.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  accessModes:
+    {{- toYaml $p.accessModes | nindent 4 }}
+  {{- if $p.storageClass }}
+  {{- include "h8ber-mate.storageClass" $p.storageClass | trim | nindent 2 }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size | quote }}
+{{- end }}

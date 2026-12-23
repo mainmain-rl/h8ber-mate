@@ -106,20 +106,22 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 # 1. Allow h8ber-mate to schedule deployments in a namespace
 kubectl label namespace my-dev-namespace h8ber-mate/enabled=true
 
-# 2. Deploy (change the credentials in the Secret first, see INSTALLING.md)
-kubectl apply -f https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k8s/all-in-one.yaml
+# 2. Install the Helm chart, pinned to a release (database options: see INSTALLING.md)
+helm repo add h8ber-mate https://mainmain-rl.github.io/h8ber-mate
+helm install h8ber-mate h8ber-mate/h8ber-mate \
+  --version 0.2.1 --namespace h8ber-mate --create-namespace # x-release-please-version
 
 # 3. Open the UI at http://localhost:8000
 kubectl port-forward -n h8ber-mate svc/h8ber-mate 8000:80
 ```
 
-Then sign in with the admin email and password from the Secret, pick a namespace and a deployment, and set the scale-down and scale-up times.
+Then sign in as `admin@example.com` with the generated password (`kubectl -n h8ber-mate get secret h8ber-mate -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d`), pick a namespace and a deployment, and set the scale-down and scale-up times.
 
 ## Documentation
 
 | Guide | What it covers |
 |-------|----------------|
-| [INSTALLING.md](INSTALLING.md) | Prerequisites, deploying to Kubernetes, what the manifest creates, images |
+| [INSTALLING.md](INSTALLING.md) | Prerequisites, Helm chart and database choice, all-in-one manifest, images |
 | [CONFIGURATION.md](CONFIGURATION.md) | Environment variables, PostgreSQL or SQLite, resources, RBAC |
 | [USAGE.md](USAGE.md) | Creating and managing schedules, how hibernation works, API reference |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Common problems, debugging the container, resetting the database |

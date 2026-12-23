@@ -41,3 +41,7 @@ backend/static/
 # Coverage data
 .coverage
 coverage.xml
+
+# Allure
+allure-results/
+allure-report/

@@ -79,6 +79,8 @@ jobs:
     if: needs.plan.outputs.release == 'true'
     permissions:
       contents: read
+      pull-requests: write # required by ci.yml's Allure job, which only runs on pull requests
+      checks: write # same
     uses: ./.github/workflows/ci.yml
     with:
       # The end-to-end tests run below, on the pushed candidate image itself.

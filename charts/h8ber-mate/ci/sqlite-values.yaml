@@ -1,0 +1,5 @@
+# CI: SQLite on a PersistentVolumeClaim (the chart's default).
+auth:
+  adminPassword: ChangeThisAdminPassword123!
+database:
+  type: sqlite

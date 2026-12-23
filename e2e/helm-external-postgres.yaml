@@ -1,0 +1,60 @@
+# A PostgreSQL server outside the h8ber-mate release, for the chart's externalPostgresql CI test.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: external-db
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres
+  namespace: external-db
+stringData:
+  password: external-db-password
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: external-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18-alpine
+          env:
+            - name: POSTGRES_USER
+              value: h8ber-mate
+            - name: POSTGRES_DB
+              value: h8ber-mate
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: password
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "h8ber-mate"]
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: external-db
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

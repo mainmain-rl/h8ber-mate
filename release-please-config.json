@@ -17,6 +17,11 @@
     { "type": "build", "section": "Build", "hidden": true }
   ],
   "packages": {
-    ".": {}
+    ".": {
+      "extra-files": [
+        { "type": "yaml", "path": "charts/h8ber-mate/Chart.yaml", "jsonpath": "$.version" },
+        { "type": "yaml", "path": "charts/h8ber-mate/Chart.yaml", "jsonpath": "$.appVersion" }
+      ]
+    }
   }
 }

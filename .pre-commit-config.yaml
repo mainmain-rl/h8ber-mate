@@ -14,4 +14,4 @@ repos:
     - id: ruff-check
       args: [ --fix ]
     - id: ruff-format
-exclude: 'k8s/.*|tests/.*'
+exclude: 'k8s/.*|tests/.*|charts/.*/templates/.*'

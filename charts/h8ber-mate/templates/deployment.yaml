@@ -1,0 +1,182 @@
+{{- $dbType := .Values.database.type }}
+{{- $sqlite := .Values.database.sqlite.persistence }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "h8ber-mate.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "h8ber-mate.labels" . | nindent 4 }}
+    {{- include "h8ber-mate.selectorLabels" . | nindent 4 }}
+spec:
+  # Always one replica: the scheduler runs inside the pod, so a second one would run
+  # every schedule twice.
+  replicas: 1
+  strategy:
+    {{- if eq $dbType "sqlite" }}
+    # The SQLite volume is ReadWriteOnce: the old pod must stop before the new one starts.
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "h8ber-mate.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ printf "%s|%s|%s" (include (print $.Template.BasePath "/secret.yaml") .) (include (print $.Template.BasePath "/secret-db.yaml") .) (toJson .Values.config) | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "h8ber-mate.labels" . | nindent 8 }}
+        {{- include "h8ber-mate.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "h8ber-mate.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if and (ne $dbType "sqlite") .Values.database.waitForDatabase.enabled }}
+      initContainers:
+        - name: wait-for-database
+          image: "{{ .Values.database.waitForDatabase.image.repository }}:{{ .Values.database.waitForDatabase.image.tag }}"
+          imagePullPolicy: {{ .Values.database.waitForDatabase.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until pg_isready -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER"; do
+                echo "Waiting for PostgreSQL at $DB_HOST:$DB_PORT..."
+                sleep 2
+              done
+          env:
+            - name: DB_HOST
+              value: {{ include "h8ber-mate.db.host" . | quote }}
+            - name: DB_PORT
+              value: {{ include "h8ber-mate.db.port" . | quote }}
+            - name: DB_USER
+              value: {{ include "h8ber-mate.db.user" . | quote }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      {{- end }}
+      containers:
+        - name: h8ber-mate
+          image: {{ include "h8ber-mate.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: ENVIRONMENT
+              value: {{ .Values.config.environment | quote }}
+            - name: DEBUG
+              value: {{ .Values.config.debug | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: TIMEZONE
+              value: {{ .Values.config.timezone | quote }}
+            - name: ACCESS_TOKEN_EXPIRE_MINUTES
+              value: {{ .Values.config.accessTokenExpireMinutes | quote }}
+            - name: FLUXCD_OPTION
+              value: {{ .Values.config.fluxcdOption | quote }}
+            - name: ARGOCD_OPTION
+              value: {{ .Values.config.argocdOption | quote }}
+            - name: ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "h8ber-mate.authSecretName" . }}
+                  key: ADMIN_EMAIL
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "h8ber-mate.authSecretName" . }}
+                  key: ADMIN_PASSWORD
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "h8ber-mate.authSecretName" . }}
+                  key: JWT_SECRET_KEY
+            {{- if eq $dbType "sqlite" }}
+            - name: DB_TYPE
+              value: sqlite
+            - name: SQLITE_PATH
+              value: /app/data/h8ber-mate.db
+            {{- else }}
+            - name: DB_TYPE
+              value: postgresql
+            - name: DB_HOST
+              value: {{ include "h8ber-mate.db.host" . | quote }}
+            - name: DB_PORT
+              value: {{ include "h8ber-mate.db.port" . | quote }}
+            - name: DB_USER
+              value: {{ include "h8ber-mate.db.user" . | quote }}
+            - name: DB_DB
+              value: {{ include "h8ber-mate.db.name" . | quote }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "h8ber-mate.db.passwordSecretName" . }}
+                  key: {{ include "h8ber-mate.db.passwordSecretKey" . }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # Writable folder for the SQLite database (also needed by the image's default layout).
+            - name: data
+              mountPath: /app/data
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: data
+          {{- if and (eq $dbType "sqlite") $sqlite.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $sqlite.existingClaim | default (printf "%s-data" (include "h8ber-mate.fullname" .)) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

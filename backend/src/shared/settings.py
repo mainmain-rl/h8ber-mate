@@ -1,6 +1,7 @@
 """Settings Module."""
 
-from enum import Enum
+import uuid
+from enum import StrEnum
 
 from pydantic import PostgresDsn, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,7 +14,7 @@ class Labels:
     NAMESPACE_LABEL_VALUE = "true"
 
 
-class Environment(str, Enum):
+class Environment(StrEnum):
     """ENUM Environments."""
 
     DEVELOPMENT = "development"
@@ -21,7 +22,7 @@ class Environment(str, Enum):
     PRODUCTION = "production"
 
 
-class LogLevel(str, Enum):
+class LogLevel(StrEnum):
     """ENUM LogLevel."""
 
     DEBUG = "DEBUG"
@@ -33,15 +34,14 @@ class LogLevel(str, Enum):
 
 # Values published in this repository: never acceptable outside development.
 PUBLIC_JWT_SECRETS = {"changethisjwtsecretkeyinproductionwith32hexchars", "your-secret-key-change-in-production"}
-PUBLIC_ADMIN_PASSWORDS = {"ChangeThisAdminPassword123!", "ChangeMe123!", "admin", "your-secure-password"}
 
 
 class Auth(BaseSettings):
     """Authentication settings."""
 
     ADMIN_EMAIL: str = "admin@h8ber-mate.local"
-    ADMIN_PASSWORD: str  # Required: set via env var ADMIN_PASSWORD
-    JWT_SECRET_KEY: str  # Required: set via env var JWT_SECRET_KEY (generate with: openssl rand -hex 32)
+    ADMIN_PASSWORD: str = "admin"
+    JWT_SECRET_KEY: str = str(uuid.uuid4())
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7  # Refresh tokens expire after 7 days
@@ -55,7 +55,7 @@ class SnoozeOptions(BaseSettings):
     ARGOCD_NAMESPACE: str = "argocd"  # where the ArgoCD Applications live
 
 
-class DatabaseType(str, Enum):
+class DatabaseType(StrEnum):
     """ENUM Database Types."""
 
     SQLITE = "sqlite"
@@ -103,6 +103,8 @@ class Settings(Database, Auth, SnoozeOptions, BaseSettings):
     """API settings."""
 
     # ENV
+    # Injected at image build time (Dockerfile ARG VERSION); "dev" when run from source.
+    APP_VERSION: str = "dev"
     PORT: int = 8000
     ENVIRONMENT: Environment = Environment.PRODUCTION
     LOG_LEVEL: LogLevel = LogLevel.INFO

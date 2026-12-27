@@ -1,11 +1,24 @@
 """Shared database models - owned by shared module, used by auth, users, api_keys."""
 
+from datetime import UTC, datetime
+
+import pytz
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
-from src.shared.time import get_current_time
+from src.shared.settings import settings
 
 from .database import Base
+
+# Get configured timezone
+tz = pytz.timezone(settings.TIMEZONE)
+
+
+def get_current_time():
+    """Get current time in configured timezone as naive datetime for PostgreSQL."""
+    utc_now = datetime.now(UTC)
+    local_time = utc_now.astimezone(tz)
+    return local_time.replace(tzinfo=None)
 
 
 class UserDB(Base):
@@ -50,7 +63,7 @@ class ApiKeyDB(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    key_hash = Column(String, unique=True, nullable=False, index=True)  # SHA-256
+    key_hash = Column(String, unique=True, nullable=False, index=True)  # Hashed API key
     name = Column(String, nullable=False)  # User-friendly name for the key
     prefix = Column(String, nullable=False, index=True)  # First 8 chars for identification
     is_active = Column(Boolean, default=True, nullable=False)
@@ -69,7 +82,7 @@ class RefreshTokenDB(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
-    token_hash = Column(String, unique=True, nullable=False, index=True)  # SHA-256
+    token_hash = Column(String, unique=True, nullable=False, index=True)  # Hashed refresh token
     expires_at = Column(DateTime, nullable=False)  # Refresh tokens expire after 7 days
     created_at = Column(DateTime, default=get_current_time, nullable=False)
     is_revoked = Column(Boolean, default=False, nullable=False)  # Can be revoked manually

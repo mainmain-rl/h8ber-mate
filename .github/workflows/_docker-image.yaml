@@ -1,0 +1,144 @@
+# Reusable workflow: build, scan and push the multi-arch Docker image to GHCR.
+# Called by release.yaml (release candidate), tagged-image-publisher.yaml (manual tag) and
+# dev-branch-image-publisher.yml (dev-* branches).
+#
+# Actions are pinned by commit SHA because this workflow can write packages;
+# Dependabot keeps the pins (and the "# vX.Y.Z" comments) up to date.
+name: Docker image
+
+on:
+  workflow_call:
+    inputs:
+      tags:
+        description: docker/metadata-action "tags" specification
+        required: true
+        type: string
+      version:
+        description: Version injected in the image (APP_VERSION, shown on /api/health)
+        required: true
+        type: string
+    outputs:
+      image:
+        description: Image name, without tag (ghcr.io/<owner>/<repo>, lowercase)
+        value: ${{ jobs.image.outputs.image }}
+      digest:
+        description: Digest of the pushed image
+        value: ${{ jobs.image.outputs.digest }}
+
+env:
+  REGISTRY: ghcr.io
+  # aquasecurity/trivy:0.77.0 (GHCR, not rate-limited like Docker Hub), pinned by digest
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.push.outputs.digest }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Normalize version (v1.2.3 -> 1.2.3)
+        id: version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$VERSION" =~ ^v[0-9] ]]; then VERSION="${VERSION#v}"; fi
+          echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Lowercase image name
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "name=${REGISTRY}/${REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      # Base images come from Docker Hub, which rate-limits shared runners: use Google's mirror.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: ${{ inputs.tags }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.value }}
+
+      - name: Build image for scanning (amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            REVISION=${{ github.sha }}
+          platforms: linux/amd64
+          load: true
+          tags: h8ber-mate:scan
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+
+      - name: Scan image with Trivy (fail on fixable HIGH/CRITICAL)
+        run: |
+          docker save h8ber-mate:scan -o image.tar
+          docker run --rm -v "$PWD:/work" "$TRIVY_IMAGE" image \
+            --input /work/image.tar \
+            --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 --no-progress
+          rm -f image.tar
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (amd64 + arm64, SBOM + provenance)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: |
+            VERSION=${{ steps.version.outputs.value }}
+            REVISION=${{ github.sha }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          {
+            echo "### Docker image pushed"
+            echo "- Version: \`${VERSION}\`"
+            echo "- Digest: \`${DIGEST}\`"
+            echo "- Tags:"
+            echo "${TAGS}" | sed 's/^/  - `/; s/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"

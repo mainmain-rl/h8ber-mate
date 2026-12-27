@@ -4,11 +4,11 @@ import logging
 from pathlib import Path
 
 import bcrypt
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
-from src.shared.settings import PUBLIC_ADMIN_PASSWORDS, DatabaseType, Environment, settings
+from src.shared.settings import DatabaseType, settings
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,6 @@ if settings.DB_TYPE == DatabaseType.SQLITE:
         future=True,
         connect_args={"check_same_thread": False},  # Required for SQLite with async
     )
-    logger.info(f"Using SQLite database at: {settings.SQLITE_PATH}")
 else:
     # Create PostgreSQL engine with connection pooling
     engine = create_async_engine(
@@ -39,7 +38,6 @@ else:
         max_overflow=10,
         pool_recycle=3600,  # Recycle connections after 1 hour
     )
-    logger.info(f"Using PostgreSQL database at: {settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_DB}")
 
 AsyncSessionLocal = async_sessionmaker(
     engine,
@@ -81,8 +79,6 @@ async def create_default_admin():
         admin_exists = result.scalars().first()
 
         if not admin_exists:
-            if settings.ENVIRONMENT != Environment.DEVELOPMENT and settings.ADMIN_PASSWORD in PUBLIC_ADMIN_PASSWORDS:
-                raise ValueError("ADMIN_PASSWORD is a public placeholder. Choose your own.")
             logger.info("No admin user found, creating default admin")
             admin_user = UserDB(
                 email=settings.ADMIN_EMAIL,
@@ -97,15 +93,24 @@ async def create_default_admin():
             logger.info("Admin user already exists, skipping creation")
 
 
+def database_description() -> str:
+    """Which database the app uses, without credentials."""
+    if settings.DB_TYPE == DatabaseType.SQLITE:
+        return f"SQLite database at: {settings.SQLITE_PATH}"
+    return f"PostgreSQL database at: {settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_DB}"
+
+
 async def init_db():
     """Initialize the database (create tables and default admin)"""
+    from src.schedules.db import ScheduleDB, migrate_schedule_unique_constraint
+
+    # Logged here rather than when the engine is created: the engine is created at import time,
+    # before main.py configures logging, so a message logged then never reaches the pod logs.
+    logger.info(f"Using {database_description()}")
     logger.info("Initializing database schema...")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        # create_all never alters a table: drop the old one-schedule-per-deployment rule.
-        # shortcut: PostgreSQL only, an old SQLite file has to be recreated.
-        if conn.dialect.name == "postgresql":
-            await conn.execute(text("ALTER TABLE schedules DROP CONSTRAINT IF EXISTS uix_namespace_deployment"))
+        await conn.run_sync(ScheduleDB.__table__.metadata.create_all)
+        await conn.run_sync(migrate_schedule_unique_constraint)
 
     logger.info("Database schema initialized")
 

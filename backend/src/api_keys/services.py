@@ -1,15 +1,24 @@
 """API Key service functions."""
 
-import hashlib
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import bcrypt
+import pytz
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.shared import ApiKeyDB
-from src.shared.time import get_current_time
+from src.shared import ApiKeyDB, settings
+
+# Get configured timezone
+tz = pytz.timezone(settings.TIMEZONE)
+
+
+def get_current_time() -> datetime:
+    """Get current time in configured timezone as naive datetime."""
+    utc_now = datetime.now(UTC)
+    local_time = utc_now.astimezone(tz)
+    return local_time.replace(tzinfo=None)
 
 
 def generate_api_key() -> str:
@@ -24,20 +33,30 @@ def generate_api_key() -> str:
 
 
 def hash_api_key(api_key: str) -> str:
-    """SHA-256 is enough for a long random key, and does not block the server like bcrypt."""
-    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    """Hash an API key using bcrypt.
+
+    Args:
+        api_key: The plain API key to hash
+
+    Returns:
+        The hashed API key
+    """
+    salt = bcrypt.gensalt()
+    hashed = bcrypt.hashpw(api_key.encode("utf-8"), salt)
+    return hashed.decode("utf-8")
 
 
-async def _upgrade_bcrypt_key(db: AsyncSession, api_key: str) -> ApiKeyDB | None:
-    """Keys created before SHA-256 are stored with bcrypt: verify once, then rehash."""
-    result = await db.execute(
-        select(ApiKeyDB).where(ApiKeyDB.prefix == api_key[:12], ApiKeyDB.key_hash.startswith("$2"), ApiKeyDB.is_active)
-    )
-    for db_key in result.scalars():
-        if bcrypt.checkpw(api_key.encode("utf-8"), db_key.key_hash.encode("utf-8")):
-            db_key.key_hash = hash_api_key(api_key)
-            return db_key
-    return None
+def verify_api_key(plain_key: str, hashed_key: str) -> bool:
+    """Verify an API key against its hash.
+
+    Args:
+        plain_key: The plain API key to verify
+        hashed_key: The hashed API key to compare against
+
+    Returns:
+        True if the key matches, False otherwise
+    """
+    return bcrypt.checkpw(plain_key.encode("utf-8"), hashed_key.encode("utf-8"))
 
 
 async def create_api_key(
@@ -63,6 +82,7 @@ async def create_api_key(
     # Extract prefix (first 8 characters after 'hyb_')
     prefix = api_key[:12]  # 'hyb_' + first 8 chars
 
+    # Hash the key for storage
     key_hash = hash_api_key(api_key)
 
     # Calculate expiration date if specified
@@ -132,18 +152,24 @@ async def verify_and_get_user_from_api_key(db: AsyncSession, api_key: str) -> Ap
     Returns:
         ApiKeyDB instance if valid and active, None otherwise
     """
-    result = await db.execute(select(ApiKeyDB).where(ApiKeyDB.key_hash == hash_api_key(api_key), ApiKeyDB.is_active))
-    db_key = result.scalar_one_or_none() or await _upgrade_bcrypt_key(db, api_key)
+    # Extract prefix for quick lookup
+    prefix = api_key[:12]
 
-    if not db_key:
-        return None
+    # Find all keys with matching prefix
+    result = await db.execute(select(ApiKeyDB).where(ApiKeyDB.prefix == prefix, ApiKeyDB.is_active))
+    potential_keys = result.scalars().all()
 
-    # Check if key is expired
-    if db_key.expires_at and get_current_time() > db_key.expires_at:
-        return None
+    # Verify the full key against each potential match
+    for db_key in potential_keys:
+        if verify_api_key(api_key, db_key.key_hash):
+            # Check if key is expired
+            if db_key.expires_at and get_current_time() > db_key.expires_at:
+                return None
 
-    # Update last_used_at
-    db_key.last_used_at = get_current_time()
-    await db.commit()
+            # Update last_used_at
+            db_key.last_used_at = get_current_time()
+            await db.commit()
 
-    return db_key
+            return db_key
+
+    return None

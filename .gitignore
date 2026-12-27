@@ -37,3 +37,11 @@ frontend/build/
 backend/static/
 
 .DS_Store
+
+# Coverage data
+.coverage
+coverage.xml
+
+# Allure
+allure-results/
+allure-report/

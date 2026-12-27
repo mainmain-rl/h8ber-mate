@@ -39,6 +39,8 @@ Thumbs.db
 .pytest_cache/
 .coverage
 htmlcov/
+allure-results/
+allure-report/
 
 # Node (for backend, we don't need frontend)
 node_modules/

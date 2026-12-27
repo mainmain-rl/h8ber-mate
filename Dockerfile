@@ -1,41 +1,57 @@
 # Stage 1: Build Frontend
-FROM node:22 AS frontend-builder
+FROM node:26 AS frontend-builder
 WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ .
 RUN npm run build
 
-# Stage 2: Build Python dependencies (creates virtual env with all packages)
-FROM ghcr.io/astral-sh/uv:python3.13-alpine AS python-builder
-WORKDIR /app
+
+
+# Stage 2: Install backend dependencies
+# Debian trixie with Python 3.13: same glibc and Python minor version as the
+# distroless runtime below, so the compiled wheels (asyncpg, bcrypt,
+# cryptography, pydantic-core, uvloop...) load as-is there.
+FROM python:3.13-slim-trixie AS backend-builder
+COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /bin/uv
+WORKDIR /build
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN uv sync --no-dev --frozen
+# Dependencies go into a plain directory put on PYTHONPATH rather than into a
+# venv: a venv points at the builder's interpreter path, which the runtime lacks.
+RUN uv export --locked --no-dev --no-emit-project -o requirements.txt \
+ && uv pip install --no-cache --compile-bytecode --target /app/deps -r requirements.txt
+# The runtime has no shell to create directories: prepare the SQLite folder here.
+RUN mkdir -p /app/data
 
-# Stage 3: Minimal runtime image
-FROM python:3.13-alpine
+
+
+# Stage 3: Runtime (distroless: no shell, no package manager, runs as uid 65532)
+FROM gcr.io/distroless/python3-debian13:nonroot
+
+# Set by the image workflows (.github/workflows/_docker-image.yaml): the release
+# version (X.Y.Z, also for its X.Y.Z-rc.N candidate image) or a dev identifier.
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 
 WORKDIR /app
+ENV APP_VERSION=${VERSION} \
+    PYTHONPATH=/app/deps \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
-# Copy virtual env from builder (contains all Python packages)
-COPY --from=python-builder /app/.venv ./.venv
-
-# Copy application code
+COPY --from=backend-builder /app/deps ./deps
 COPY backend/src ./src
 COPY backend/main.py ./
-
-# Copy frontend static files
 COPY --from=frontend-builder /app/dist ./static
-
-# Create data directory for SQLite
-RUN mkdir -p /data
-
-# Use venv python directly (no uv needed in final image)
-ENV PATH="/app/.venv/bin:$PATH"
+COPY --from=backend-builder --chown=65532:65532 /app/data ./data
 
 EXPOSE 8000
 
+# Exec form: there is no shell. An unreachable endpoint raises, so python exits non-zero.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')" || exit 1
+  CMD ["/usr/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
 
-CMD ["python", "main.py"]
+ENTRYPOINT ["/usr/bin/python3"]
+CMD ["main.py"]

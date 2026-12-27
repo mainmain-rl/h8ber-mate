@@ -1,11 +1,8 @@
 """Models for scheduling scaling operations on Kubernetes deployments."""
 
 from datetime import datetime
-from typing import Annotated
 
-from pydantic import BaseModel, Field, model_validator
-
-TimeOfDay = Annotated[str, Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ScheduleBase(BaseModel):
@@ -13,15 +10,21 @@ class ScheduleBase(BaseModel):
 
     namespace: str = Field(..., description="Kubernetes namespace")
     deployment_name: str = Field(..., description="Deployment name")
-    scale_down_time: TimeOfDay = Field(..., description="Scale down time (HH:MM format)")
-    scale_up_time: TimeOfDay = Field(..., description="Scale up time (HH:MM format)")
+    scale_down_time: str = Field(
+        ...,
+        description="Scale down time (HH:MM format)",
+        pattern=r"^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$",
+    )
+    scale_up_time: str = Field(
+        ...,
+        description="Scale up time (HH:MM format)",
+        pattern=r"^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$",
+    )
 
-    @model_validator(mode="after")
-    def check_times_not_equal(self) -> "ScheduleBase":
-        """Ensure scale_down_time and scale_up_time are not equal."""
-        if self.scale_down_time == self.scale_up_time:
-            raise ValueError("scale_down_time and scale_up_time must be different")
-        return self
+    @field_validator("scale_down_time", "scale_up_time")
+    @classmethod
+    def pad_hour(cls, value: str | None) -> str | None:
+        return value and value.zfill(5)  # "9:00" -> "09:00": times are compared as text
 
 
 class ScheduleCreate(ScheduleBase):
@@ -29,23 +32,36 @@ class ScheduleCreate(ScheduleBase):
 
     enabled: bool = True
 
+    @model_validator(mode="after")
+    def check_times_not_equal(self) -> "ScheduleCreate":
+        if self.scale_down_time == self.scale_up_time:
+            raise ValueError("scale_down_time and scale_up_time must be different")
+        return self
+
 
 class ScheduleUpdate(BaseModel):
     """Model for updating a schedule"""
 
-    scale_down_time: TimeOfDay | None = None
-    scale_up_time: TimeOfDay | None = None
+    scale_down_time: str | None = Field(
+        None,
+        pattern=r"^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$",
+    )
+    scale_up_time: str | None = Field(
+        None,
+        pattern=r"^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$",
+    )
     enabled: bool | None = None
 
+    @field_validator("scale_down_time", "scale_up_time")
+    @classmethod
+    def pad_hour(cls, value: str | None) -> str | None:
+        return value and value.zfill(5)  # "9:00" -> "09:00": times are compared as text
 
-class Schedule(BaseModel):
-    """Complete schedule model. No validation: one bad stored row must not break the list."""
+
+class Schedule(ScheduleBase):
+    """Complete schedule model"""
 
     id: int
-    namespace: str
-    deployment_name: str
-    scale_down_time: str
-    scale_up_time: str
     enabled: bool = Field(
         default=True,
         description="Whether the schedule is enabled",

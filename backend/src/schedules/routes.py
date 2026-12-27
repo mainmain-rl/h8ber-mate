@@ -1,13 +1,13 @@
-import logging
+from datetime import UTC, datetime
 
+import pytz
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from src.k8s.services import DeploymentNotFoundError, K8sClient, get_k8s_client
+from src.k8s.services import K8sClient, get_k8s_client
 from src.schedules.db import ScheduleDB
-from src.schedules.services import get_scheduler
 from src.shared.audit import get_client_ip, log_action
 from src.shared.auth.auth_simple import check_namespace_access, get_current_user
 from src.shared.database import get_db
@@ -16,15 +16,67 @@ from src.shared.settings import settings
 from .models import Schedule, ScheduleCreate, ScheduleUpdate
 
 scheduler_router = APIRouter(prefix="/schedules", tags=["schedules"])
-logger = logging.getLogger(__name__)
+
+# Get configured timezone
+tz_config = pytz.timezone(settings.TIMEZONE)
 
 
-async def _apply_now(namespace: str, deployment_name: str, k8s: K8sClient) -> None:
-    """Scale right away. A failure is only logged: the scheduler retries every minute."""
-    try:
-        await get_scheduler().reconcile(namespace, deployment_name, k8s)
-    except Exception as e:
-        logger.error(f"Failed to scale {namespace}/{deployment_name}: {e}")
+def get_current_time() -> datetime:
+    """Get current time in configured timezone as naive datetime."""
+    utc_now = datetime.now(UTC)
+    local_time = utc_now.astimezone(tz_config)
+    return local_time.replace(tzinfo=None)
+
+
+def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
+    """
+    Check if current time is within the hibernation period (between scale_down and scale_up).
+    Handles both same-day and overnight periods.
+
+    Examples:
+    - scale_down=22:00, scale_up=08:00, current=23:00 → True (overnight period)
+    - scale_down=22:00, scale_up=08:00, current=07:00 → True (overnight period)
+    - scale_down=22:00, scale_up=08:00, current=10:00 → False
+    - scale_down=13:00, scale_up=14:00, current=13:30 → True (same-day period)
+    """
+    # Rows saved before hours were padded may hold "9:00"
+    scale_down_time, scale_up_time = scale_down_time.zfill(5), scale_up_time.zfill(5)
+    if scale_down_time < scale_up_time:
+        # Same-day period (e.g., 13:00 to 14:00)
+        return scale_down_time <= current_time < scale_up_time
+    else:
+        # Overnight period (e.g., 22:00 to 08:00)
+        return current_time >= scale_down_time or current_time < scale_up_time
+
+
+def _get_deployment_state(schedules: list[ScheduleDB]) -> tuple[int | None, bool, datetime | None]:
+    state_schedule = next((schedule for schedule in schedules if schedule.original_replicas is not None), None)
+    last_scaled_at = next((schedule.last_scaled_at for schedule in schedules if schedule.last_scaled_at is not None), None)
+    original_replicas = state_schedule.original_replicas if state_schedule is not None else None
+    return original_replicas, any(schedule.is_scaled_down for schedule in schedules), last_scaled_at
+
+
+def _set_deployment_state(
+    schedules: list[ScheduleDB],
+    original_replicas: int | None,
+    is_scaled_down: bool,
+    last_scaled_at: datetime | None,
+) -> None:
+    for schedule in schedules:
+        schedule.original_replicas = original_replicas
+        schedule.is_scaled_down = is_scaled_down
+        schedule.last_scaled_at = last_scaled_at
+        if last_scaled_at is not None:
+            schedule.updated_at = last_scaled_at
+
+
+def _has_active_schedule(schedules: list[ScheduleDB], current_time: str, excluding_id: int | None = None) -> bool:
+    return any(
+        schedule.id != excluding_id
+        and schedule.enabled
+        and is_in_hibernation_period(schedule.scale_down_time, schedule.scale_up_time, current_time)
+        for schedule in schedules
+    )
 
 
 @scheduler_router.get("", response_model=list[Schedule])
@@ -112,32 +164,61 @@ async def create_schedule(
     # Create schedule (multiple schedules per deployment are now allowed)
     # Check if any existing schedule for this deployment has deployment state
     result = await db.execute(
-        select(ScheduleDB).where(
+        select(ScheduleDB)
+        .where(
             ScheduleDB.namespace == schedule_data.namespace,
             ScheduleDB.deployment_name == schedule_data.deployment_name,
         )
+        .order_by(ScheduleDB.id)
     )
     existing_schedules = result.scalars().all()
 
-    # A new schedule inherits the state of a deployment that is already off
-    off = next((s for s in existing_schedules if s.is_scaled_down), None)
+    # Keep the shared deployment state consistent across schedule rows.
+    original_replicas = current_replicas
+    is_scaled_down = False
+    last_scaled_at = None
+    if existing_schedules:
+        shared_replicas, is_scaled_down, last_scaled_at = _get_deployment_state(existing_schedules)
+        # A count saved earlier is stale once the app is running again
+        if shared_replicas is not None and (is_scaled_down or current_replicas == 0):
+            original_replicas = shared_replicas
 
     schedule = ScheduleDB(
         namespace=schedule_data.namespace,
         deployment_name=schedule_data.deployment_name,
         scale_down_time=schedule_data.scale_down_time,
         scale_up_time=schedule_data.scale_up_time,
-        original_replicas=off.original_replicas if off else current_replicas,
+        original_replicas=original_replicas,
         enabled=schedule_data.enabled,
-        is_scaled_down=off is not None,
-        last_scaled_at=off.last_scaled_at if off else None,
+        is_scaled_down=is_scaled_down,
+        last_scaled_at=last_scaled_at,
     )
 
+    _set_deployment_state(existing_schedules + [schedule], original_replicas, is_scaled_down, last_scaled_at)
     db.add(schedule)
     await db.commit()
-
-    await _apply_now(schedule.namespace, schedule.deployment_name, k8s)
     await db.refresh(schedule)
+
+    # Check if we're already in the hibernation period
+    # If yes, scale down immediately
+    tz = pytz.timezone(settings.TIMEZONE)
+    current_time = datetime.now(tz).strftime("%H:%M")
+
+    wanted_off = is_in_hibernation_period(schedule.scale_down_time, schedule.scale_up_time, current_time)
+    if schedule.enabled and not is_scaled_down and wanted_off:
+        # We're in hibernation period, scale down immediately
+        try:
+            await run_in_threadpool(k8s.scale_down, schedule.namespace, schedule.deployment_name)
+
+            last_scaled_at = get_current_time()
+            is_scaled_down = True
+            _set_deployment_state(existing_schedules + [schedule], original_replicas, is_scaled_down, last_scaled_at)
+            await db.commit()
+            await db.refresh(schedule)
+        except Exception:
+            # Log the error but don't fail the schedule creation
+            # The scheduler will try again at the next minute
+            pass
 
     # Log the action
     await log_action(
@@ -177,17 +258,83 @@ async def update_schedule(
     if not check_namespace_access(current_user, schedule.namespace):
         raise HTTPException(status_code=403, detail="You do not have access to this schedule")
 
-    changes = schedule_data.model_dump(exclude_none=True)
-    times_changed = "scale_down_time" in changes or "scale_up_time" in changes
-    new_down = changes.get("scale_down_time", schedule.scale_down_time)
-    if times_changed and new_down == changes.get("scale_up_time", schedule.scale_up_time):
+    # Get current time in configured timezone
+    tz = pytz.timezone(settings.TIMEZONE)
+    current_time = datetime.now(tz).strftime("%H:%M")
+
+    result = await db.execute(
+        select(ScheduleDB)
+        .where(
+            ScheduleDB.namespace == schedule.namespace,
+            ScheduleDB.deployment_name == schedule.deployment_name,
+        )
+        .order_by(ScheduleDB.id)
+    )
+    deployment_schedules = result.scalars().all()
+    if all(existing.id != schedule.id for existing in deployment_schedules):
+        deployment_schedules.append(schedule)
+    original_replicas, is_scaled_down, last_scaled_at = _get_deployment_state(deployment_schedules)
+
+    # Determine the new values after update
+    new_scale_down_time = schedule_data.scale_down_time if schedule_data.scale_down_time is not None else schedule.scale_down_time
+    new_scale_up_time = schedule_data.scale_up_time if schedule_data.scale_up_time is not None else schedule.scale_up_time
+    new_enabled = schedule_data.enabled if schedule_data.enabled is not None else schedule.enabled
+
+    times_changed = schedule_data.scale_down_time is not None or schedule_data.scale_up_time is not None
+    if times_changed and new_scale_down_time.zfill(5) == new_scale_up_time.zfill(5):
         raise HTTPException(status_code=422, detail="scale_down_time and scale_up_time must be different")
 
-    for field, value in changes.items():
-        setattr(schedule, field, value)
-    await db.commit()
+    # Keep a deployment hibernated while any other enabled schedule is active.
+    if (
+        schedule_data.enabled is not None
+        and not schedule_data.enabled
+        and is_scaled_down
+        and original_replicas is not None
+        and not _has_active_schedule(deployment_schedules, current_time, excluding_id=schedule.id)
+    ):
+        try:
+            await run_in_threadpool(
+                k8s.scale_deployment,
+                schedule.namespace,
+                schedule.deployment_name,
+                original_replicas,
+            )
+            is_scaled_down = False
+            last_scaled_at = get_current_time()
+        except Exception as e:
+            # Log error but continue with update
+            import logging
 
-    await _apply_now(schedule.namespace, schedule.deployment_name, k8s)
+            logging.error(f"Failed to scale up deployment when disabling schedule: {e}")
+
+    elif new_enabled and not is_scaled_down and is_in_hibernation_period(new_scale_down_time, new_scale_up_time, current_time):
+        try:
+            # Get current replicas before scaling down
+            current_replicas = await run_in_threadpool(k8s.get_deployment_replicas, schedule.namespace, schedule.deployment_name)
+
+            if original_replicas is None or current_replicas > 0:
+                original_replicas = current_replicas
+
+            await run_in_threadpool(k8s.scale_down, schedule.namespace, schedule.deployment_name)
+
+            is_scaled_down = True
+            last_scaled_at = get_current_time()
+        except Exception as e:
+            # Log error but continue with update
+            import logging
+
+            logging.error(f"Failed to scale down deployment when enabling schedule during hibernation period: {e}")
+
+    # Update fields
+    if schedule_data.scale_down_time is not None:
+        schedule.scale_down_time = schedule_data.scale_down_time
+    if schedule_data.scale_up_time is not None:
+        schedule.scale_up_time = schedule_data.scale_up_time
+    if schedule_data.enabled is not None:
+        schedule.enabled = schedule_data.enabled
+
+    _set_deployment_state(deployment_schedules, original_replicas, is_scaled_down, last_scaled_at)
+    await db.commit()
     await db.refresh(schedule)
 
     # Log the action
@@ -228,20 +375,39 @@ async def delete_schedule(
     if not check_namespace_access(current_user, schedule.namespace):
         raise HTTPException(status_code=403, detail="You do not have access to this schedule")
 
-    # Disable first and apply: the row is only removed once the deployment is in the right state
-    schedule.enabled = False
-    await db.commit()
-    try:
-        await get_scheduler().reconcile(schedule.namespace, schedule.deployment_name, k8s)
-    except DeploymentNotFoundError:
-        pass  # nothing left to restore
-    except Exception as e:
-        logger.error(f"Failed to restore {schedule.namespace}/{schedule.deployment_name} before delete: {e}")
-        raise HTTPException(
-            status_code=502,
-            detail="Could not restore the deployment. The schedule is disabled and will be retried; delete it again later.",
+    result = await db.execute(
+        select(ScheduleDB)
+        .where(
+            ScheduleDB.namespace == schedule.namespace,
+            ScheduleDB.deployment_name == schedule.deployment_name,
         )
-    await db.refresh(schedule)
+        .order_by(ScheduleDB.id)
+    )
+    deployment_schedules = result.scalars().all()
+    original_replicas, is_scaled_down, last_scaled_at = _get_deployment_state(deployment_schedules)
+    remaining_schedules = [existing for existing in deployment_schedules if existing.id != schedule.id]
+    current_time = datetime.now(pytz.timezone(settings.TIMEZONE)).strftime("%H:%M")
+
+    # Restore replicas only when no remaining schedule requires hibernation.
+    if (
+        is_scaled_down
+        and original_replicas is not None
+        and not _has_active_schedule(deployment_schedules, current_time, excluding_id=schedule.id)
+    ):
+        try:
+            await run_in_threadpool(
+                k8s.scale_deployment,
+                schedule.namespace,
+                schedule.deployment_name,
+                original_replicas,
+            )
+            is_scaled_down = False
+            last_scaled_at = get_current_time()
+        except Exception as e:
+            # Log error but continue with deletion
+            import logging
+
+            logging.error(f"Failed to scale up deployment when deleting schedule: {e}")
 
     # Save details for audit log before deleting
     schedule_details = {
@@ -252,6 +418,7 @@ async def delete_schedule(
     }
 
     await db.delete(schedule)
+    _set_deployment_state(remaining_schedules, original_replicas, is_scaled_down, last_scaled_at)
     await db.commit()
 
     # Log the action

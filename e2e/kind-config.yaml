@@ -1,0 +1,14 @@
+# kind cluster used by the e2e job (.github/workflows/ci.yml).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  # Docker Hub rate-limits anonymous pulls from shared CI runners: pull docker.io images
+  # (postgres, busybox) through Google's mirror, falling back to Docker Hub.
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: ./e2e/containerd-certs.d
+        containerPath: /etc/containerd/certs.d

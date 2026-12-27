@@ -1,0 +1,28 @@
+h8ber-mate {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+Database: {{ .Values.database.type }}
+{{- if eq .Values.database.type "sqlite" }}{{ if .Values.database.sqlite.persistence.enabled }} (file on a PersistentVolumeClaim){{ else }} (WARNING: no persistence, data is lost when the pod is replaced){{ end }}
+{{- else if eq .Values.database.type "postgresql" }} (StatefulSet {{ include "h8ber-mate.postgresql.fullname" . }} in this release)
+{{- else }} ({{ .Values.database.external.host }}:{{ .Values.database.external.port }}/{{ .Values.database.external.database }})
+{{- end }}
+
+1. Open the UI:
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+   http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "h8ber-mate.fullname" . }} 8080:{{ .Values.service.port }}
+   then browse http://localhost:8080
+{{- end }}
+
+2. Sign in as the admin user:
+{{- if .Values.auth.existingSecret }}
+   credentials are in Secret {{ .Values.auth.existingSecret }} (ADMIN_EMAIL / ADMIN_PASSWORD)
+{{- else }}
+   email:    {{ .Values.auth.adminEmail }}
+   password: kubectl -n {{ .Release.Namespace }} get secret {{ include "h8ber-mate.fullname" . }} -o jsonpath='{.data.ADMIN_PASSWORD}' | base64 -d
+{{- end }}
+
+3. Label each namespace h8ber-mate may schedule:
+   kubectl label namespace <namespace> h8ber-mate/enabled=true

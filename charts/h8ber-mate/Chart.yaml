@@ -1,0 +1,15 @@
+apiVersion: v2
+name: h8ber-mate
+description: Kubernetes deployment hibernation scheduler (scale deployments to 0 on a time schedule)
+type: application
+# Chart and app versions follow the h8ber-mate release (updated by release-please).
+version: 0.2.1
+appVersion: "0.2.1"
+home: https://github.com/mainmain-rl/h8ber-mate
+sources:
+  - https://github.com/mainmain-rl/h8ber-mate
+keywords:
+  - kubernetes
+  - scheduler
+  - hibernation
+  - cost-optimization

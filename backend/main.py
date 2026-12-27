@@ -71,6 +71,16 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # Include API routes
 app.include_router(router, prefix="/api")
 
+
+def static_file(static_dir: Path, full_path: str) -> Path | None:
+    """The requested file, only if it really is inside static_dir."""
+    try:
+        path = (static_dir / full_path).resolve()
+    except ValueError:  # null byte in the URL
+        return None
+    return path if path.is_relative_to(static_dir.resolve()) and path.is_file() else None
+
+
 # Serve static files (React build)
 static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
@@ -85,8 +95,8 @@ if static_dir.exists():
             return {"error": "Not found"}
 
         # Check if file exists in static dir
-        file_path = static_dir / full_path
-        if file_path.is_file():
+        file_path = static_file(static_dir, full_path)
+        if file_path:
             return FileResponse(file_path)
 
         # Otherwise, serve index.html (React Router will handle routing)

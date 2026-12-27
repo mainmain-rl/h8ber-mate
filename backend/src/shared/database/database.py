@@ -4,11 +4,11 @@ import logging
 from pathlib import Path
 
 import bcrypt
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
-from src.shared.settings import DatabaseType, settings
+from src.shared.settings import PUBLIC_ADMIN_PASSWORDS, DatabaseType, Environment, settings
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +78,11 @@ async def create_default_admin():
     async with AsyncSessionLocal() as session:
         # Check if any admin user exists
         result = await session.execute(select(UserDB).where(UserDB.role == "admin"))
-        admin_exists = result.scalar_one_or_none()
+        admin_exists = result.scalars().first()
 
         if not admin_exists:
+            if settings.ENVIRONMENT != Environment.DEVELOPMENT and settings.ADMIN_PASSWORD in PUBLIC_ADMIN_PASSWORDS:
+                raise ValueError("ADMIN_PASSWORD is a public placeholder. Choose your own.")
             logger.info("No admin user found, creating default admin")
             admin_user = UserDB(
                 email=settings.ADMIN_EMAIL,
@@ -100,6 +102,10 @@ async def init_db():
     logger.info("Initializing database schema...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # create_all never alters a table: drop the old one-schedule-per-deployment rule.
+        # shortcut: PostgreSQL only, an old SQLite file has to be recreated.
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text("ALTER TABLE schedules DROP CONSTRAINT IF EXISTS uix_namespace_deployment"))
 
     logger.info("Database schema initialized")
 

@@ -1,17 +1,25 @@
 repos:
--   repo: https://github.com/pre-commit/pre-commit-hooks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v2.3.0
     hooks:
-    -   id: check-yaml
-    -   id: end-of-file-fixer
-    -   id: trailing-whitespace
-- repo: https://github.com/astral-sh/ruff-pre-commit
-  # Ruff version.
-  rev: v0.14.3
-  hooks:
+      - id: check-yaml
+        exclude: 'k8s/.*'
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
 
-    # Run the formatter.
-    - id: ruff-check
-      args: [ --fix ]
-    - id: ruff-format
-exclude: 'k8s/.*|tests/.*'
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.3
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+      - id: ruff-format
+        exclude: 'k8s/.*|tests/.*'
+
+  - repo: local
+    hooks:
+      - id: graphify-architecture-exporter
+        name: graphify must be exported and up to date
+        entry: graphify export callflow-html --output ./doc/architecture.html
+        language: python
+        additional_dependencies: ["graphifyy"]
+        pass_filenames: false

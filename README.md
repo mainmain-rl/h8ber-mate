@@ -57,7 +57,7 @@ All-in-one service to automatically hibernate (scale to 0) your Kubernetes deplo
 - **Health checks**: Built-in liveness and readiness probes
 - **Minimal permissions**: RBAC with least privilege principle
 - **Multi-architecture**: Supports AMD64 and ARM64
-- **GitOps friendly**: Automatic FluxCD/ArgoCD snooze labels
+- **GitOps friendly**: Pauses FluxCD and [ArgoCD](#argocd) while an app is off
 
 ## Architecture
 
@@ -116,19 +116,29 @@ kubectl label namespace my-staging-namespace h8ber-mate/enabled=true
 
 ### 2. Deploy h8ber-mate
 
+Create your own secrets first, then apply the manifest:
+
 ```bash
+kubectl create namespace h8ber-mate
+kubectl create secret generic h8ber-mate-secrets -n h8ber-mate \
+  --from-literal=POSTGRES_USER=h8ber-mate \
+  --from-literal=POSTGRES_DB=h8ber-mate \
+  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+  --from-literal=ADMIN_EMAIL=you@example.com \
+  --from-literal=ADMIN_PASSWORD='choose-your-own' \
+  --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)"
 kubectl apply -f https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k8s/all-in-one.yaml
 ```
 
 ### 3. Access the UI
 
 ```bash
-kubectl port-forward -n h8ber-mate svc/h8ber-mate 8000:8000
+kubectl port-forward -n h8ber-mate svc/h8ber-mate 8000:80
 ```
 
 Open **http://localhost:8000**
 
-Default login: `admin` (change via `ADMIN_PASSWORD` environment variable)
+Log in with the `ADMIN_EMAIL` and `ADMIN_PASSWORD` you chose above.
 
 ### 4. Create your first schedule
 
@@ -142,7 +152,7 @@ Default login: `admin` (change via `ADMIN_PASSWORD` environment variable)
 
 ### All-in-One Manifest (Recommended)
 
-Deploy everything with a single command:
+Create the `h8ber-mate-secrets` Secret as in [Quick Start](#2-deploy-h8ber-mate), then deploy:
 
 ```bash
 kubectl apply -f https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k8s/all-in-one.yaml
@@ -151,10 +161,86 @@ kubectl apply -f https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k
 This creates:
 - `h8ber-mate` namespace
 - ServiceAccount with RBAC permissions
-- PersistentVolumeClaim (1Gi for SQLite database)
+- PersistentVolumeClaim (1Gi for the PostgreSQL database)
 - Deployment (all-in-one image)
 - ClusterIP Service
 - (Optional) Ingress
+
+### Before running locally
+
+`backend/.env.example` holds placeholders that are refused unless `ENVIRONMENT=development`. Replace `JWT_SECRET_KEY` (`openssl rand -hex 32`) and `ADMIN_PASSWORD` after copying it.
+
+### Upgrading
+
+- **Secrets:** the manifest no longer contains a Secret. An existing one is left in place, but placeholder values are now refused. To change the PostgreSQL password, run `ALTER USER "h8ber-mate" PASSWORD '...'` in the database too.
+- **Database:** earlier manifests stored data in SQLite inside the pod. They now use PostgreSQL, which starts empty. Let every deployment scale back up, and note users and schedules, before upgrading.
+- **Old SQLite files** (created when only one schedule per deployment was allowed) must be recreated.
+- **FluxCD:** a `kustomize.toolkit.fluxcd.io/reconcile: disabled` annotation left by an earlier version is not removed for you. Delete it by hand.
+- Users have to log in again once. Existing API keys keep working on an existing database.
+
+### ArgoCD
+
+With `ARGOCD_OPTION=true`, h8ber-mate sets `argocd.argoproj.io/skip-reconcile: "true"` on the Application that owns a deployment before turning it off, and removes it when every deployment it turned off in that Application is back on.
+
+It needs access to your Applications. This lets h8ber-mate change what ArgoCD deploys, so it is not in the default manifest:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: h8ber-mate-argocd
+  namespace: argocd
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: h8ber-mate-argocd
+  namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: h8ber-mate-argocd
+subjects:
+  - kind: ServiceAccount
+    name: h8ber-mate
+    namespace: h8ber-mate
+EOF
+```
+
+Before you turn it on:
+
+- `skip-reconcile` is **alpha** in ArgoCD (2.7 and later) and may change.
+- The **whole Application** stops syncing while any of its deployments is off.
+- Only Applications in `ARGOCD_NAMESPACE` are supported.
+- Turn all apps back on before setting `ARGOCD_OPTION=false`, or their Applications stay paused.
+- An ApplicationSet removes annotations it does not know. Keep these two:
+
+```yaml
+spec:
+  preservedFields:
+    annotations: ["argocd.argoproj.io/skip-reconcile", "h8ber-mate/paused-deployments"]
+```
+
+- If Git manages your Applications (app-of-apps), it can also remove the annotation.
+
+If you would rather not pause Applications, leave the option off and make ArgoCD ignore replicas instead:
+
+```yaml
+spec:
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true
+```
 
 ### Helm Chart (Coming Soon)
 
@@ -181,13 +267,14 @@ helm install h8ber-mate h8ber-mate/h8ber-mate \
 | `DB_PASSWORD` | PostgreSQL password | - | PostgreSQL only |
 | `DB_DB` | PostgreSQL database name | `h8ber-mate` | PostgreSQL only |
 | `ADMIN_EMAIL` | Admin user email | `admin@h8ber-mate.local` | No |
-| `ADMIN_PASSWORD` | Admin login password | `admin` | No |
-| `JWT_SECRET_KEY` | Secret key for JWT tokens | Auto-generated | No |
+| `ADMIN_PASSWORD` | Admin password, used to create the first admin | - | Yes |
+| `JWT_SECRET_KEY` | Secret key for JWT tokens (`openssl rand -hex 32`) | - | Yes |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | JWT token expiration (minutes) | `30` | No |
 | `TIMEZONE` | Timezone for schedules | `Europe/Paris` | No |
 | `LOG_LEVEL` | Logging level | `INFO` | No |
 | `FLUXCD_OPTION` | Add FluxCD snooze label | `false` | No |
-| `ARGOCD_OPTION` | Add ArgoCD snooze label | `false` | No |
+| `ARGOCD_OPTION` | Pause the ArgoCD Application while an app is off ([setup](#argocd)) | `false` | No |
+| `ARGOCD_NAMESPACE` | Namespace of the ArgoCD Applications | `argocd` | No |
 
 ### Example: SQLite (default)
 
@@ -202,7 +289,8 @@ data:
   SQLITE_PATH: "./data/h8ber-mate.db"
   TIMEZONE: "America/New_York"
   LOG_LEVEL: "INFO"
-  ADMIN_PASSWORD: "your-secure-password"
+  ADMIN_PASSWORD: "choose-your-own"
+  JWT_SECRET_KEY: "output of: openssl rand -hex 32"  # prefer a Secret
 ```
 
 ### Example: PostgreSQL
@@ -219,7 +307,7 @@ stringData:
   admin-password: "your-secure-password"
 ---
 apiVersion: v1
-kind: ConfigMap
+kind: ConfigMap  # JWT_SECRET_KEY is required too: put it in the Secret
 metadata:
   name: h8ber-mate-config
   namespace: h8ber-mate
@@ -466,7 +554,7 @@ kubectl delete pod -n h8ber-mate -l app=h8ber-mate
 
 ## Contributing
 
-Contributions welcome! 
+Contributions welcome!
 
 1. Clone the repository
 2. Create feature branch (`git checkout -b dev-feature/amazing-feature`)

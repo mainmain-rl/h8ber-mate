@@ -72,24 +72,25 @@ def test_timezone_handling():
 
 # Test time validation patterns
 @pytest.mark.parametrize(
-    "time_str,is_valid",
+    "scale_down,scale_up,is_valid",
     [
-        ("08:00", True),
-        ("23:59", True),
-        ("00:00", True),
-        ("12:34", True),
-        ("25:00", False),  # Invalid hour
-        ("12:60", False),  # Invalid minute
-        ("abc", False),  # Invalid format
-        ("12:3", False),  # Missing minute digit
+        ("08:00", "18:00", True),
+        ("23:59", "00:01", True),
+        ("00:00", "12:00", True),
+        ("12:34", "15:45", True),
+        ("25:00", "18:00", False),  # Invalid hour
+        ("12:60", "18:00", False),  # Invalid minute
+        ("abc", "18:00", False),  # Invalid format
+        ("12:3", "18:00", False),  # Missing minute digit
+        ("08:00", "08:00", False),  # Equal times not allowed
     ],
 )
-def test_time_format_validation(time_str, is_valid):
+def test_time_format_validation(scale_down, scale_up, is_valid):
     """Test various time formats for validation."""
     if is_valid:
         # Should not raise error
-        ScheduleBase(namespace="test", deployment_name="test", scale_down_time=time_str, scale_up_time=time_str)
+        ScheduleBase(namespace="test", deployment_name="test", scale_down_time=scale_down, scale_up_time=scale_up)
     else:
         # Should raise error
         with pytest.raises(ValueError):
-            ScheduleBase(namespace="test", deployment_name="test", scale_down_time=time_str, scale_up_time=time_str)
+            ScheduleBase(namespace="test", deployment_name="test", scale_down_time=scale_down, scale_up_time=scale_up)

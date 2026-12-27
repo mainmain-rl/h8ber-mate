@@ -1,9 +1,8 @@
 """Settings Module."""
 
-import uuid
 from enum import Enum
 
-from pydantic import PostgresDsn, field_validator
+from pydantic import PostgresDsn, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,12 +31,17 @@ class LogLevel(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+# Values published in this repository: never acceptable outside development.
+PUBLIC_JWT_SECRETS = {"changethisjwtsecretkeyinproductionwith32hexchars", "your-secret-key-change-in-production"}
+PUBLIC_ADMIN_PASSWORDS = {"ChangeThisAdminPassword123!", "ChangeMe123!", "admin", "your-secure-password"}
+
+
 class Auth(BaseSettings):
     """Authentication settings."""
 
     ADMIN_EMAIL: str = "admin@h8ber-mate.local"
-    ADMIN_PASSWORD: str = "admin"
-    JWT_SECRET_KEY: str = str(uuid.uuid4())
+    ADMIN_PASSWORD: str  # Required: set via env var ADMIN_PASSWORD
+    JWT_SECRET_KEY: str  # Required: set via env var JWT_SECRET_KEY (generate with: openssl rand -hex 32)
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7  # Refresh tokens expire after 7 days
@@ -48,6 +52,7 @@ class SnoozeOptions(BaseSettings):
 
     FLUXCD_OPTION: bool = False
     ARGOCD_OPTION: bool = False
+    ARGOCD_NAMESPACE: str = "argocd"  # where the ArgoCD Applications live
 
 
 class DatabaseType(str, Enum):
@@ -111,6 +116,12 @@ class Settings(Database, Auth, SnoozeOptions, BaseSettings):
         env_file=(".env", ".env.prod"),
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def reject_public_jwt_secret(self) -> "Settings":
+        if self.ENVIRONMENT != Environment.DEVELOPMENT and self.JWT_SECRET_KEY in PUBLIC_JWT_SECRETS:
+            raise ValueError("JWT_SECRET_KEY is a public placeholder. Generate one with: openssl rand -hex 32")
+        return self
 
 
 settings = Settings()

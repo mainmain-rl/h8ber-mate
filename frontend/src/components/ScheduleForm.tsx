@@ -87,6 +87,7 @@ export const ScheduleForm: React.FC<ScheduleFormProps> = ({
           deployment_name: selectedDeployment,
           scale_down_time: scaleDownTime,
           scale_up_time: scaleUpTime,
+          enabled,
         });
       }
 

@@ -1,15 +1,18 @@
 import logging
 import os
-from typing import TYPE_CHECKING
 
 from kubernetes import client, config
 from kubernetes.client.models.v1_deployment import V1Deployment
+from kubernetes.client.models.v1_scale import V1Scale
 from kubernetes.client.rest import ApiException
 
+from src.k8s import argocd
+from src.schedules import DeploymentInfo
 from src.shared.settings import settings
 
-if TYPE_CHECKING:
-    from src.schedules import DeploymentInfo
+
+class DeploymentNotFoundError(Exception):
+    """The deployment (or its namespace) no longer exists."""
 
 
 class K8sClient:
@@ -17,8 +20,10 @@ class K8sClient:
 
     apps_v1: client.AppsV1Api
     core_v1: client.CoreV1Api
+    custom_api: client.CustomObjectsApi
     FLUXCD_ANNOTATION_KEY: str = "kustomize.toolkit.fluxcd.io/reconcile"
-    ARGOCD_ANNOTATION_KEY: str = "argocd.argoproj.io/skip-reconcile"
+    PAUSE_MARKER_KEY: str = "h8ber-mate/paused-flux"  # says the pause is ours, not the user's
+    REQUEST_TIMEOUT: int = 10  # seconds. Scaling holds a global lock: a hung call must not keep it
 
     def __init__(self):
         """Initialize Kubernetes client."""
@@ -27,8 +32,10 @@ class K8sClient:
             config.load_incluster_config() if os.getenv("KUBERNETES_SERVICE_HOST") else config.load_kube_config()
         except Exception as e:
             self.__logger.critical(e)
+            raise
         self.apps_v1 = client.AppsV1Api()
         self.core_v1 = client.CoreV1Api()
+        self.custom_api = client.CustomObjectsApi()
 
     # def list_namespaces(self) -> list[str]:
     #     """List all namespaces"""
@@ -56,9 +63,8 @@ class K8sClient:
         except ApiException:
             return False
 
-    def list_deployments(self, namespace: str) -> list["DeploymentInfo"]:
+    def list_deployments(self, namespace: str) -> list[DeploymentInfo]:
         """List all deployments in a namespace"""
-        from src.schedules import DeploymentInfo
         try:
             deployments = self.apps_v1.list_namespaced_deployment(namespace)
             result = []
@@ -77,51 +83,81 @@ class K8sClient:
     def get_deployment(self, namespace: str, name: str) -> V1Deployment:
         """Get a specific deployment"""
         try:
-            return self.apps_v1.read_namespaced_deployment(name, namespace)
+            return self.apps_v1.read_namespaced_deployment(name, namespace, _request_timeout=self.REQUEST_TIMEOUT)
         except ApiException as e:
+            if e.status == 404:
+                raise DeploymentNotFoundError(f"Deployment {namespace}/{name} not found")
             raise Exception(f"Failed to get deployment {name} in namespace {namespace}: {e}")
 
     def get_deployment_replicas(self, namespace: str, name: str) -> int:
         """Get current replica count of a deployment"""
-        try:
-            deployment = self.get_deployment(namespace, name)
-            return deployment.spec.replicas or 0
-        except Exception as e:
-            raise Exception(f"Failed to get replicas for deployment {name}: {e}")
+        return self.get_deployment(namespace, name).spec.replicas or 0
 
     def scale_deployment(self, namespace: str, name: str, replicas: int) -> None:
-        """Scale a deployment to specified replicas"""
+        """Scale a deployment, pausing FluxCD/ArgoCD while it is at 0"""
         try:
-            deployment = self.get_deployment(namespace=namespace, name=name)
-            annotations = dict(deployment.metadata.annotations) if deployment.metadata.annotations else {}
-
-            if settings.FLUXCD_OPTION:
-                if replicas == 0:
-                    self.__logger.info(f"Scaling down {namespace}/{name}, setting FluxCD annotation to disabled")
-                    annotations[self.FLUXCD_ANNOTATION_KEY] = "disabled"
-                else:
-                    if annotations.get(self.FLUXCD_ANNOTATION_KEY):
-                        self.__logger.info(f"Scaling up {namespace}/{name}, removing FluxCD annotation")
-                        annotations.pop(self.FLUXCD_ANNOTATION_KEY, None)
-
-            if settings.ARGOCD_OPTION:
-                if replicas == 0:
-                    self.__logger.info(f"Scaling down {namespace}/{name}, setting ArgoCD annotation to true")
-                    annotations[self.ARGOCD_ANNOTATION_KEY] = "true"
-                else:
-                    if annotations.get(self.ARGOCD_ANNOTATION_KEY):
-                        self.__logger.info(f"Scaling up {namespace}/{name}, removing ArgoCD annotation")
-                        annotations.pop(self.ARGOCD_ANNOTATION_KEY, None)
-
-            deployment.metadata.annotations = annotations
-            deployment.spec.replicas = replicas
-            self.apps_v1.replace_namespaced_deployment(
-                name=name,
-                namespace=namespace,
-                body=deployment
+            # Patch replicas via scale subresource (avoids conflicts with HPA/other controllers)
+            scale = V1Scale(
+                metadata=client.V1ObjectMeta(name=name, namespace=namespace),
+                spec=client.V1ScaleSpec(replicas=replicas),
             )
+            try:
+                # Pause before scaling down, resume only after scaling up
+                if replicas == 0:
+                    self._set_flux_pause(namespace, name, paused=True)
+                    if settings.ARGOCD_OPTION:
+                        argocd.pause(self.custom_api, self.get_deployment(namespace, name), namespace, name)
+                self.apps_v1.patch_namespaced_deployment_scale(
+                    name=name, namespace=namespace, body=scale, _request_timeout=self.REQUEST_TIMEOUT
+                )
+            except Exception:
+                if replicas == 0:  # still running: do not leave anything paused
+                    self._undo_pause(namespace, name)
+                raise
+
+            if replicas > 0:
+                self._set_flux_pause(namespace, name, paused=False)
+                self._release_argocd(namespace, name)
         except Exception as e:
+            if isinstance(e, DeploymentNotFoundError) or (isinstance(e, ApiException) and e.status == 404):
+                # Nothing left to wake: do not leave its Application paused
+                self._release_argocd(namespace, name)
+                raise DeploymentNotFoundError(f"Deployment {namespace}/{name} not found")
             raise Exception(f"Failed to scale deployment {name} to {replicas} replicas: {e}")
+
+    def _release_argocd(self, namespace: str, name: str) -> None:
+        if settings.ARGOCD_OPTION:
+            argocd.release(self.custom_api, namespace, name)
+
+    def _undo_pause(self, namespace: str, name: str) -> None:
+        """Best effort after a failed scale-down: the original error is the one to report."""
+        for undo in (self._release_argocd, lambda ns, n: self._set_flux_pause(ns, n, paused=False)):
+            try:
+                undo(namespace, name)
+            except Exception as e:
+                self.__logger.error(f"Failed to undo the pause of {namespace}/{name}: {e}")
+
+    def _set_flux_pause(self, namespace: str, name: str, paused: bool) -> None:
+        """Stop FluxCD from restoring the replicas, or let it again. In a patch, only None removes a key."""
+        if not settings.FLUXCD_OPTION:
+            return
+
+        current = self.get_deployment(namespace, name).metadata.annotations or {}
+        if paused:
+            if self.FLUXCD_ANNOTATION_KEY in current:
+                return  # already paused or configured by the user: leave it
+            patch = {self.FLUXCD_ANNOTATION_KEY: "disabled", self.PAUSE_MARKER_KEY: "true"}
+        else:
+            if self.PAUSE_MARKER_KEY not in current:
+                return
+            patch = {self.PAUSE_MARKER_KEY: None}
+            if current.get(self.FLUXCD_ANNOTATION_KEY) == "disabled":
+                patch[self.FLUXCD_ANNOTATION_KEY] = None
+
+        self.__logger.info(f"{'Pausing' if paused else 'Resuming'} FluxCD on {namespace}/{name}")
+        self.apps_v1.patch_namespaced_deployment(
+            name=name, namespace=namespace, body={"metadata": {"annotations": patch}}, _request_timeout=self.REQUEST_TIMEOUT
+        )
 
     def scale_down(self, namespace: str, name: str) -> None:
         """Scale down deployment to 0 replicas"""

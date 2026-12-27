@@ -37,6 +37,7 @@ export interface ScheduleCreate {
   deployment_name: string;
   scale_down_time: string;
   scale_up_time: string;
+  enabled?: boolean;
 }
 
 export interface ScheduleUpdate {
@@ -46,7 +47,7 @@ export interface ScheduleUpdate {
 }
 
 export interface ApiError {
-  detail: string;
+  detail: string | { msg: string }[]; // a list when the request body is invalid
 }
 
 // User Management Types

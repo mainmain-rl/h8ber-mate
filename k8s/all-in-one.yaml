@@ -52,24 +52,16 @@ subjects:
     namespace: h8ber-mate
 
 ---
-apiVersion: v1
-kind: Secret
-metadata:
-  name: h8ber-mate-secrets
-  namespace: h8ber-mate
-  labels:
-    app: h8ber-mate
-type: Opaque
-stringData:
-  # PostgreSQL credentials
-  POSTGRES_USER: h8ber-mate
-  POSTGRES_PASSWORD: ChangeThisPassword123!
-  POSTGRES_DB: h8ber-mate
-  # Application admin credentials
-  ADMIN_EMAIL: admin@example.com
-  ADMIN_PASSWORD: ChangeThisAdminPassword123!
-  # JWT Secret - IMPORTANT: Generate with: openssl rand -hex 32
-  JWT_SECRET_KEY: changethisjwtsecretkeyinproductionwith32hexchars
+# Secrets are not shipped with this file. Create them before the first apply:
+#
+#   kubectl create namespace h8ber-mate
+#   kubectl create secret generic h8ber-mate-secrets -n h8ber-mate \
+#     --from-literal=POSTGRES_USER=h8ber-mate \
+#     --from-literal=POSTGRES_DB=h8ber-mate \
+#     --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+#     --from-literal=ADMIN_EMAIL=you@example.com \
+#     --from-literal=ADMIN_PASSWORD='choose-your-own' \
+#     --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)"
 
 ---
 apiVersion: v1

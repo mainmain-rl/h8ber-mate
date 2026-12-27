@@ -76,7 +76,7 @@ async def create_default_admin():
     async with AsyncSessionLocal() as session:
         # Check if any admin user exists
         result = await session.execute(select(UserDB).where(UserDB.role == "admin"))
-        admin_exists = result.scalar_one_or_none()
+        admin_exists = result.scalars().first()
 
         if not admin_exists:
             logger.info("No admin user found, creating default admin")

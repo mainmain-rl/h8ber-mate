@@ -101,6 +101,8 @@ spec:
               value: {{ .Values.config.fluxcdOption | quote }}
             - name: ARGOCD_OPTION
               value: {{ .Values.config.argocdOption | quote }}
+            - name: ARGOCD_NAMESPACE
+              value: {{ .Values.config.argocdNamespace | quote }}
             - name: ADMIN_EMAIL
               valueFrom:
                 secretKeyRef:

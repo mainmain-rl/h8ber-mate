@@ -95,7 +95,7 @@ Deleting a schedule scales the deployment back up to its original replica count,
 5. **State persistence:** all state is saved in the database and survives restarts.
 6. **Timezone:** all times are read in the configured `TIMEZONE`.
 
-With `FLUXCD_OPTION` or `ARGOCD_OPTION` enabled, a scaled-down deployment also gets the FluxCD (`kustomize.toolkit.fluxcd.io/reconcile: disabled`) or ArgoCD (`argocd.argoproj.io/skip-reconcile: "true"`) annotation, so GitOps does not scale it back up. The annotation is removed on scale-up.
+With `FLUXCD_OPTION` or `ARGOCD_OPTION` enabled, a scaled-down deployment also gets the FluxCD (`kustomize.toolkit.fluxcd.io/reconcile: disabled`) annotation, so FluxCD does not scale it back up. With `ARGOCD_OPTION`, the ArgoCD Application that owns the deployment gets `argocd.argoproj.io/skip-reconcile: "true"`, so **the whole Application stops syncing** while any of its deployments is off (see [ArgoCD](INSTALLING.md#argocd)). Both are removed on scale-up.
 
 ### Example timeline
 

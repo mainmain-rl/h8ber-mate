@@ -33,6 +33,43 @@ def _get_deployment_key(schedule: ScheduleDB) -> tuple[str, str]:
     return (schedule.namespace, schedule.deployment_name)
 
 
+def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
+    """Check if current time is within the hibernation period (scale-down to scale-up)
+
+    Args:
+        scale_down_time: Time when deployment scales down (HH:MM format)
+        scale_up_time: Time when deployment scales up (HH:MM format)
+        current_time: Current time to check (HH:MM format)
+
+    Returns:
+        True if current time is in hibernation period, False otherwise
+
+    Examples:
+        - scale_down=19:00, scale_up=08:00, current=22:00 -> True (overnight period)
+        - scale_down=19:00, scale_up=08:00, current=10:00 -> False
+        - scale_down=13:00, scale_up=14:00, current=13:30 -> True (same day period)
+    """
+
+    # Parse time strings to comparable integers (HHMM format)
+    def time_to_int(time_str: str) -> int:
+        hours, minutes = map(int, time_str.split(":"))
+        return hours * 100 + minutes
+
+    down = time_to_int(scale_down_time)
+    up = time_to_int(scale_up_time)
+    current = time_to_int(current_time)
+
+    # Check if period crosses midnight (e.g., 19:00 to 08:00)
+    if down > up:
+        # Hibernation period crosses midnight
+        # We're in hibernation if: current >= down OR current < up
+        return current >= down or current < up
+    else:
+        # Hibernation period is same day (e.g., 13:00 to 14:00)
+        # We're in hibernation if: down <= current < up
+        return down <= current < up
+
+
 class SchedulerService:
     """Service to manage scheduled scaling operations"""
 
@@ -133,7 +170,7 @@ class SchedulerService:
 
             # Check if ANY enabled schedule is in hibernation period
             any_in_hibernation = any(
-                self.is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time) for s in enabled_schedules
+                is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time) for s in enabled_schedules
             )
 
             # State is mirrored on every row; prefer a row with an original replica count.
@@ -198,42 +235,6 @@ class SchedulerService:
 
         except Exception as e:
             logger.error(f"Error processing deployment {namespace}/{deployment_name}: {e}")
-
-    def is_in_hibernation_period(self, scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
-        """Check if current time is within the hibernation period (scale-down to scale-up)
-
-        Args:
-            scale_down_time: Time when deployment scales down (HH:MM format)
-            scale_up_time: Time when deployment scales up (HH:MM format)
-            current_time: Current time to check (HH:MM format)
-
-        Returns:
-            True if current time is in hibernation period, False otherwise
-
-        Examples:
-            - scale_down=19:00, scale_up=08:00, current=22:00 -> True (overnight period)
-            - scale_down=19:00, scale_up=08:00, current=10:00 -> False
-            - scale_down=13:00, scale_up=14:00, current=13:30 -> True (same day period)
-        """
-
-        # Parse time strings to comparable integers (HHMM format)
-        def time_to_int(time_str: str) -> int:
-            hours, minutes = map(int, time_str.split(":"))
-            return hours * 100 + minutes
-
-        down = time_to_int(scale_down_time)
-        up = time_to_int(scale_up_time)
-        current = time_to_int(current_time)
-
-        # Check if period crosses midnight (e.g., 19:00 to 08:00)
-        if down > up:
-            # Hibernation period crosses midnight
-            # We're in hibernation if: current >= down OR current < up
-            return current >= down or current < up
-        else:
-            # Hibernation period is same day (e.g., 13:00 to 14:00)
-            # We're in hibernation if: down <= current < up
-            return down <= current < up
 
 
 # Global scheduler instance

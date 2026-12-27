@@ -37,6 +37,9 @@ export const getApiErrorMessage = (error: unknown, fallback: string): string => 
     if (typeof detail === 'string' && detail) {
       return detail;
     }
+    if (Array.isArray(detail) && detail[0]?.msg) {
+      return detail[0].msg.replace('Value error, ', '');
+    }
   }
 
   return fallback;

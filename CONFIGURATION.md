@@ -22,7 +22,8 @@ h8ber-mate is configured with environment variables. In Kubernetes, set them on 
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` | `INFO` |
 | `PORT` | HTTP port | `8000` |
 | `FLUXCD_OPTION` | Add the FluxCD snooze annotation while a deployment is scaled down | `false` |
-| `ARGOCD_OPTION` | Add the ArgoCD snooze annotation while a deployment is scaled down | `false` |
+| `ARGOCD_OPTION` | Pause the ArgoCD Application while a deployment is scaled down ([setup](INSTALLING.md#argocd)) | `false` |
+| `ARGOCD_NAMESPACE` | Namespace of the ArgoCD Applications | `argocd` |
 
 The PostgreSQL settings are only read when `DB_TYPE=postgresql`.
 

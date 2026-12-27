@@ -22,6 +22,9 @@ config:
   # Add the FluxCD / ArgoCD "snooze" labels when hibernating a deployment.
   fluxcdOption: false
   argocdOption: false
+  # Namespace of the ArgoCD Applications. With argocdOption, the chart lets h8ber-mate
+  # get, list and patch them there.
+  argocdNamespace: argocd
 
 # Extra environment variables for the h8ber-mate container.
 extraEnv: []

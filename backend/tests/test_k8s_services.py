@@ -117,7 +117,7 @@ def test_scale_deployment_errors_are_wrapped(k8s):
 
 def test_scale_down_sets_gitops_annotations(k8s, monkeypatch):
     monkeypatch.setattr(settings, "FLUXCD_OPTION", True)
-    monkeypatch.setattr(settings, "ARGOCD_OPTION", True)
+    monkeypatch.setattr(settings, "ARGOCD_OPTION", False)
     deployment = make_deployment(annotations={"keep": "me"})
     k8s.apps_v1.read_namespaced_deployment.return_value = deployment
 
@@ -127,15 +127,14 @@ def test_scale_down_sets_gitops_annotations(k8s, monkeypatch):
     assert deployment.metadata.annotations == {
         "keep": "me",
         K8sClient.FLUXCD_ANNOTATION_KEY: "disabled",
-        K8sClient.ARGOCD_ANNOTATION_KEY: "true",
     }
 
 
 def test_scale_up_removes_gitops_annotations(k8s, monkeypatch):
     monkeypatch.setattr(settings, "FLUXCD_OPTION", True)
-    monkeypatch.setattr(settings, "ARGOCD_OPTION", True)
+    monkeypatch.setattr(settings, "ARGOCD_OPTION", False)
     deployment = make_deployment(
-        annotations={"keep": "me", K8sClient.FLUXCD_ANNOTATION_KEY: "disabled", K8sClient.ARGOCD_ANNOTATION_KEY: "true"},
+        annotations={"keep": "me", K8sClient.FLUXCD_ANNOTATION_KEY: "disabled"},
         replicas=0,
     )
     k8s.apps_v1.read_namespaced_deployment.return_value = deployment

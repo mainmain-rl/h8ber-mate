@@ -160,7 +160,9 @@ install when it sees one in its values.
 | `config.timezone` | `Europe/Paris` | Timezone of schedule times |
 | `config.logLevel` | `INFO` | Log level |
 | `config.accessTokenExpireMinutes` | `30` | Access token lifetime |
-| `config.fluxcdOption` / `config.argocdOption` | `false` | Add FluxCD / ArgoCD snooze labels |
+| `config.fluxcdOption` | `false` | Add the FluxCD snooze annotation while a deployment is off |
+| `config.argocdOption` | `false` | Pause the ArgoCD Application while a deployment is off, see [ArgoCD](#argocd) |
+| `config.argocdNamespace` | `argocd` | Namespace of the ArgoCD Applications |
 | `extraEnv` | `[]` | Extra container environment variables |
 | `auth.adminEmail` | `admin@example.com` | Admin user created on first start |
 | `auth.adminPassword` | generated | Admin password |
@@ -188,11 +190,18 @@ dump and restore it into the chart's PostgreSQL.
 
 ## Without Helm: the all-in-one manifest
 
-Download the manifest, change the credentials in the `h8ber-mate-secrets` Secret, then apply it:
+Download the manifest, create the `h8ber-mate-secrets` Secret, then apply it:
 
 ```bash
 curl -LO https://raw.githubusercontent.com/mainmain-rl/h8ber-mate/main/k8s/all-in-one.yaml
-# edit the Secret: POSTGRES_PASSWORD, ADMIN_EMAIL, ADMIN_PASSWORD, JWT_SECRET_KEY (openssl rand -hex 32)
+kubectl create namespace h8ber-mate
+kubectl create secret generic h8ber-mate-secrets -n h8ber-mate \
+  --from-literal=POSTGRES_USER=h8ber-mate \
+  --from-literal=POSTGRES_DB=h8ber-mate \
+  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+  --from-literal=ADMIN_EMAIL=you@example.com \
+  --from-literal=ADMIN_PASSWORD='choose-your-own' \
+  --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)"
 kubectl apply -f all-in-one.yaml
 ```
 
@@ -200,12 +209,13 @@ kubectl apply -f all-in-one.yaml
 
 - the `h8ber-mate` namespace
 - a ServiceAccount, ClusterRole and ClusterRoleBinding (see [RBAC permissions](CONFIGURATION.md#rbac-permissions))
-- the `h8ber-mate-secrets` Secret with the PostgreSQL, admin and JWT credentials (change them before deploying)
 - a PostgreSQL StatefulSet and Service, with a 1Gi PersistentVolume (`hostPath`) and its PersistentVolumeClaim
 - the h8ber-mate Deployment (all-in-one image, `DB_TYPE=postgresql`)
 - a ClusterIP Service on port 80 (the container listens on 8000)
 
 It does not create an Ingress: add your own if you want to expose the UI outside the cluster.
+
+Upgrading an existing install keeps its Secret. If it still holds the placeholder JWT key from an earlier manifest, h8ber-mate now refuses to start: set a new `JWT_SECRET_KEY` first.
 
 ## Images
 
@@ -214,3 +224,42 @@ Images are published on `ghcr.io/mainmain-rl/h8ber-mate` for AMD64 and ARM64:
 - `latest`, `X.Y` and `X.Y.Z`: official releases
 - `X.Y.Z-rc.N`: release candidates, see [RELEASING.md](RELEASING.md)
 - `dev-*`: preview images built from `dev-*` branches, for testing only
+
+## ArgoCD
+
+With `ARGOCD_OPTION=true` (Helm: `config.argocdOption`), h8ber-mate sets `argocd.argoproj.io/skip-reconcile: "true"` on the Application that owns a deployment before turning it off, and removes it when every deployment it turned off in that Application is back on.
+
+The Helm chart adds the permissions for this. With the all-in-one manifest, set `ARGOCD_OPTION` to `"true"` and apply:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: h8ber-mate-argocd
+  namespace: argocd
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: h8ber-mate-argocd
+  namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: h8ber-mate-argocd
+subjects:
+  - kind: ServiceAccount
+    name: h8ber-mate-service-account
+    namespace: h8ber-mate
+```
+
+- The `patch` permission covers the whole Application, so it also lets h8ber-mate **change what ArgoCD deploys**.
+- `skip-reconcile` is **alpha** in ArgoCD (2.7 and later).
+- The **whole Application** stops syncing while any of its deployments is off.
+- Without these permissions, or for Applications outside `ARGOCD_NAMESPACE`, deployments are scaled without the pause and a warning is logged.
+- Turn all apps back on before setting `ARGOCD_OPTION=false`, or their Applications stay paused.
+- An ApplicationSet removes annotations it does not know. Keep these two with `spec.preservedFields.annotations: ["argocd.argoproj.io/skip-reconcile", "h8ber-mate/paused-deployments"]`.

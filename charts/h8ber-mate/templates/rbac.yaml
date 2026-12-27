@@ -30,4 +30,35 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "h8ber-mate.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.config.argocdOption }}
+---
+# Lets h8ber-mate pause an Application, which also lets it change what ArgoCD deploys.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "h8ber-mate.fullname" . }}-argocd
+  namespace: {{ .Values.config.argocdNamespace }}
+  labels:
+    {{- include "h8ber-mate.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "h8ber-mate.fullname" . }}-argocd
+  namespace: {{ .Values.config.argocdNamespace }}
+  labels:
+    {{- include "h8ber-mate.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "h8ber-mate.fullname" . }}-argocd
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "h8ber-mate.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

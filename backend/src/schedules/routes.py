@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from src.k8s.argocd import ResumeError
 from src.k8s.services import K8sClient, get_k8s_client
 from src.schedules.db import ScheduleDB
 from src.shared.audit import get_client_ip, log_action
@@ -14,6 +15,7 @@ from src.shared.database import get_db
 from src.shared.settings import settings
 
 from .models import Schedule, ScheduleCreate, ScheduleUpdate
+from .services import is_in_hibernation_period
 
 scheduler_router = APIRouter(prefix="/schedules", tags=["schedules"])
 
@@ -26,25 +28,6 @@ def get_current_time() -> datetime:
     utc_now = datetime.now(UTC)
     local_time = utc_now.astimezone(tz_config)
     return local_time.replace(tzinfo=None)
-
-
-def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
-    """
-    Check if current time is within the hibernation period (between scale_down and scale_up).
-    Handles both same-day and overnight periods.
-
-    Examples:
-    - scale_down=22:00, scale_up=08:00, current=23:00 → True (overnight period)
-    - scale_down=22:00, scale_up=08:00, current=07:00 → True (overnight period)
-    - scale_down=22:00, scale_up=08:00, current=10:00 → False
-    - scale_down=13:00, scale_up=14:00, current=13:30 → True (same-day period)
-    """
-    if scale_down_time < scale_up_time:
-        # Same-day period (e.g., 13:00 to 14:00)
-        return scale_down_time <= current_time < scale_up_time
-    else:
-        # Overnight period (e.g., 22:00 to 08:00)
-        return current_time >= scale_down_time or current_time < scale_up_time
 
 
 def _get_deployment_state(schedules: list[ScheduleDB]) -> tuple[int | None, bool, datetime | None]:
@@ -177,7 +160,8 @@ async def create_schedule(
     last_scaled_at = None
     if existing_schedules:
         shared_replicas, is_scaled_down, last_scaled_at = _get_deployment_state(existing_schedules)
-        if shared_replicas is not None:
+        # A count saved earlier is stale once the app is running again
+        if shared_replicas is not None and (is_scaled_down or current_replicas == 0):
             original_replicas = shared_replicas
 
     schedule = ScheduleDB(
@@ -186,7 +170,7 @@ async def create_schedule(
         scale_down_time=schedule_data.scale_down_time,
         scale_up_time=schedule_data.scale_up_time,
         original_replicas=original_replicas,
-        enabled=True,
+        enabled=schedule_data.enabled,
         is_scaled_down=is_scaled_down,
         last_scaled_at=last_scaled_at,
     )
@@ -201,7 +185,8 @@ async def create_schedule(
     tz = pytz.timezone(settings.TIMEZONE)
     current_time = datetime.now(tz).strftime("%H:%M")
 
-    if not is_scaled_down and is_in_hibernation_period(schedule.scale_down_time, schedule.scale_up_time, current_time):
+    wanted_off = is_in_hibernation_period(schedule.scale_down_time, schedule.scale_up_time, current_time)
+    if schedule.enabled and not is_scaled_down and wanted_off:
         # We're in hibernation period, scale down immediately
         try:
             await run_in_threadpool(k8s.scale_down, schedule.namespace, schedule.deployment_name)
@@ -275,6 +260,10 @@ async def update_schedule(
     new_scale_down_time = schedule_data.scale_down_time if schedule_data.scale_down_time is not None else schedule.scale_down_time
     new_scale_up_time = schedule_data.scale_up_time if schedule_data.scale_up_time is not None else schedule.scale_up_time
     new_enabled = schedule_data.enabled if schedule_data.enabled is not None else schedule.enabled
+
+    times_changed = schedule_data.scale_down_time is not None or schedule_data.scale_up_time is not None
+    if times_changed and new_scale_down_time.zfill(5) == new_scale_up_time.zfill(5):
+        raise HTTPException(status_code=422, detail="scale_down_time and scale_up_time must be different")
 
     # Keep a deployment hibernated while any other enabled schedule is active.
     if (
@@ -395,6 +384,12 @@ async def delete_schedule(
             )
             is_scaled_down = False
             last_scaled_at = get_current_time()
+        except ResumeError as e:
+            # Without its schedule, nothing would ever retry: keep it
+            import logging
+
+            logging.error(f"Schedule {schedule_id} kept: {e}")
+            raise HTTPException(status_code=502, detail="Schedule not deleted: ArgoCD could not be resumed. Try again.")
         except Exception as e:
             # Log error but continue with deletion
             import logging

@@ -6,6 +6,7 @@ from kubernetes import client, config
 from kubernetes.client.models.v1_deployment import V1Deployment
 from kubernetes.client.rest import ApiException
 
+from src.k8s import argocd
 from src.shared.settings import settings
 
 if TYPE_CHECKING:
@@ -17,8 +18,8 @@ class K8sClient:
 
     apps_v1: client.AppsV1Api
     core_v1: client.CoreV1Api
+    custom_api: client.CustomObjectsApi
     FLUXCD_ANNOTATION_KEY: str = "kustomize.toolkit.fluxcd.io/reconcile"
-    ARGOCD_ANNOTATION_KEY: str = "argocd.argoproj.io/skip-reconcile"
 
     def __init__(self):
         """Initialize Kubernetes client."""
@@ -29,6 +30,7 @@ class K8sClient:
             self.__logger.critical(e)
         self.apps_v1 = client.AppsV1Api()
         self.core_v1 = client.CoreV1Api()
+        self.custom_api = client.CustomObjectsApi()
 
     # def list_namespaces(self) -> list[str]:
     #     """List all namespaces"""
@@ -89,14 +91,32 @@ class K8sClient:
         except Exception as e:
             raise Exception(f"Failed to get replicas for deployment {name}: {e}")
 
-    def scale_deployment(self, namespace: str, name: str, replicas: int) -> None:
-        """Scale a deployment to specified replicas"""
+    def scale_deployment(self, namespace: str, name: str, replicas: int, hibernate: bool = False) -> None:
+        """Scale a deployment to specified replicas, pausing GitOps only when hibernating it.
+
+        0 replicas does not imply hibernate: a deployment that was already at 0 is restored to 0.
+        """
+        scaled = False
+        try:
+            self._scale_deployment(namespace, name, replicas, hibernate)
+            scaled = True
+        finally:
+            # Release after a scale-up, even a failed one (deleting a schedule does not retry it),
+            # and after a failed scale-down
+            if settings.ARGOCD_OPTION and (not hibernate or not scaled):
+                try:
+                    argocd.release(self.custom_api, namespace, name)
+                except Exception as e:
+                    raise argocd.ResumeError(f"Failed to resume ArgoCD for {namespace}/{name}: {e}") from e
+
+    def _scale_deployment(self, namespace: str, name: str, replicas: int, hibernate: bool) -> None:
+        """Set the replicas and the FluxCD annotation in one update"""
         try:
             deployment = self.get_deployment(namespace=namespace, name=name)
             annotations = dict(deployment.metadata.annotations) if deployment.metadata.annotations else {}
 
             if settings.FLUXCD_OPTION:
-                if replicas == 0:
+                if hibernate:
                     self.__logger.info(f"Scaling down {namespace}/{name}, setting FluxCD annotation to disabled")
                     annotations[self.FLUXCD_ANNOTATION_KEY] = "disabled"
                 else:
@@ -104,17 +124,12 @@ class K8sClient:
                         self.__logger.info(f"Scaling up {namespace}/{name}, removing FluxCD annotation")
                         annotations.pop(self.FLUXCD_ANNOTATION_KEY, None)
 
-            if settings.ARGOCD_OPTION:
-                if replicas == 0:
-                    self.__logger.info(f"Scaling down {namespace}/{name}, setting ArgoCD annotation to true")
-                    annotations[self.ARGOCD_ANNOTATION_KEY] = "true"
-                else:
-                    if annotations.get(self.ARGOCD_ANNOTATION_KEY):
-                        self.__logger.info(f"Scaling up {namespace}/{name}, removing ArgoCD annotation")
-                        annotations.pop(self.ARGOCD_ANNOTATION_KEY, None)
-
             deployment.metadata.annotations = annotations
             deployment.spec.replicas = replicas
+            # ArgoCD must stop watching before the replicas go to 0
+            if settings.ARGOCD_OPTION and hibernate:
+                argocd.pause(self.custom_api, deployment, namespace, name)
+
             self.apps_v1.replace_namespaced_deployment(
                 name=name,
                 namespace=namespace,
@@ -126,7 +141,7 @@ class K8sClient:
     def scale_down(self, namespace: str, name: str) -> None:
         """Scale down deployment to 0 replicas"""
         self.__logger.info(f"Scaling down deployment {namespace}/{name} to 0 replicas")
-        self.scale_deployment(namespace=namespace, name=name, replicas=0)
+        self.scale_deployment(namespace=namespace, name=name, replicas=0, hibernate=True)
 
     def scale_up(self, namespace: str, name: str, replicas: int) -> None:
         """Scale up deployment to specified replicas"""

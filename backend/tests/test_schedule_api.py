@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select
 
+from src.k8s.argocd import ResumeError
 from src.schedules.db import ScheduleDB
 from tests.conftest import auth_headers
 
@@ -239,6 +240,18 @@ async def test_delete_scaled_down_schedule_restores_replicas(client, db_session,
     k8s_mock.scale_deployment.assert_called_once_with("team-a", "web", 4)
     async with session_factory() as session:
         assert (await session.execute(select(ScheduleDB))).scalars().all() == []
+
+
+async def test_schedule_is_kept_when_argocd_cannot_be_resumed(client, db_session, k8s_mock, admin_user, session_factory):
+    schedule = await add_schedule(db_session, is_scaled_down=True, original_replicas=4, **ACTIVE_WINDOW)
+    k8s_mock.scale_deployment.side_effect = ResumeError("argocd down")
+
+    response = await client.delete(f"/api/schedules/{schedule.id}", headers=auth_headers(admin_user))
+
+    assert response.status_code == 502
+    async with session_factory() as session:
+        kept = (await session.execute(select(ScheduleDB))).scalars().one()
+        assert kept.is_scaled_down is True  # so the next try, or the scheduler, resumes ArgoCD
 
 
 async def test_delete_schedule_survives_scale_up_failure(client, db_session, k8s_mock, admin_user):

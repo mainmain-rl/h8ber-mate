@@ -3,7 +3,7 @@
 import uuid
 from enum import StrEnum
 
-from pydantic import PostgresDsn, field_validator
+from pydantic import PostgresDsn, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +32,10 @@ class LogLevel(StrEnum):
     CRITICAL = "CRITICAL"
 
 
+# Values published in this repository: never acceptable outside development.
+PUBLIC_JWT_SECRETS = {"changethisjwtsecretkeyinproductionwith32hexchars", "your-secret-key-change-in-production"}
+
+
 class Auth(BaseSettings):
     """Authentication settings."""
 
@@ -48,6 +52,7 @@ class SnoozeOptions(BaseSettings):
 
     FLUXCD_OPTION: bool = False
     ARGOCD_OPTION: bool = False
+    ARGOCD_NAMESPACE: str = "argocd"  # where the ArgoCD Applications live
 
 
 class DatabaseType(StrEnum):
@@ -113,6 +118,12 @@ class Settings(Database, Auth, SnoozeOptions, BaseSettings):
         env_file=(".env", ".env.prod"),
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def reject_public_jwt_secret(self) -> "Settings":
+        if self.ENVIRONMENT != Environment.DEVELOPMENT and self.JWT_SECRET_KEY in PUBLIC_JWT_SECRETS:
+            raise ValueError("JWT_SECRET_KEY is a public placeholder. Generate one with: openssl rand -hex 32")
+        return self
 
 
 settings = Settings()

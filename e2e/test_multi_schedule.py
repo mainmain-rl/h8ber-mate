@@ -32,7 +32,9 @@ EXPECTED_VERSION = os.getenv("E2E_EXPECTED_VERSION")
 
 
 def hhmm(offset_minutes: int = 0) -> str:
-    return (datetime.now(TIMEZONE) + timedelta(minutes=offset_minutes)).strftime("%H:%M")
+    return (datetime.now(TIMEZONE) + timedelta(minutes=offset_minutes)).strftime(
+        "%H:%M"
+    )
 
 
 def active_window() -> tuple[str, str]:
@@ -46,11 +48,24 @@ def inactive_window() -> tuple[str, str]:
 
 
 def kubectl(*args: str) -> str:
-    return subprocess.run(["kubectl", *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ["kubectl", *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
 def replicas() -> int:
-    return int(kubectl("-n", NAMESPACE, "get", "deployment", DEPLOYMENT, "-o", "jsonpath={.spec.replicas}") or 0)
+    return int(
+        kubectl(
+            "-n",
+            NAMESPACE,
+            "get",
+            "deployment",
+            DEPLOYMENT,
+            "-o",
+            "jsonpath={.spec.replicas}",
+        )
+        or 0
+    )
 
 
 def set_replicas(count: int) -> None:
@@ -64,7 +79,9 @@ def wait_for_replicas(expected: int, timeout: float = 20) -> None:
         if current == expected:
             return
         if time.monotonic() > deadline:
-            pytest.fail(f"{NAMESPACE}/{DEPLOYMENT} has {current} replicas, expected {expected} after {timeout}s")
+            pytest.fail(
+                f"{NAMESPACE}/{DEPLOYMENT} has {current} replicas, expected {expected} after {timeout}s"
+            )
         time.sleep(2)
 
 
@@ -74,8 +91,12 @@ class Api:
         self.session.headers["Authorization"] = f"Bearer {token}"
 
     def request(self, method: str, path: str, expected_status: int, **kwargs):
-        response = self.session.request(method, f"{API_URL}/api{path}", timeout=30, **kwargs)
-        assert response.status_code == expected_status, f"{method} {path}: {response.status_code} {response.text}"
+        response = self.session.request(
+            method, f"{API_URL}/api{path}", timeout=30, **kwargs
+        )
+        assert response.status_code == expected_status, (
+            f"{method} {path}: {response.status_code} {response.text}"
+        )
         return response.json() if response.content else None
 
     def create_schedule(self, window: tuple[str, str]) -> dict:
@@ -96,7 +117,11 @@ class Api:
     def deployment_schedules(self) -> list[dict]:
         schedules = self.request("GET", "/schedules", 200)
         return sorted(
-            (s for s in schedules if s["namespace"] == NAMESPACE and s["deployment_name"] == DEPLOYMENT),
+            (
+                s
+                for s in schedules
+                if s["namespace"] == NAMESPACE and s["deployment_name"] == DEPLOYMENT
+            ),
             key=lambda s: s["id"],
         )
 
@@ -125,7 +150,9 @@ def clean_state(api: Api):
     api.delete_all_schedules()
 
 
-def assert_shared_state(api: Api, *, is_scaled_down: bool, original_replicas: int) -> None:
+def assert_shared_state(
+    api: Api, *, is_scaled_down: bool, original_replicas: int
+) -> None:
     schedules = api.deployment_schedules()
     assert schedules, "expected at least one schedule"
     for schedule in schedules:
@@ -177,7 +204,9 @@ def test_disabling_one_schedule_keeps_hibernation_while_another_is_active(api: A
 
     api.update_schedule(active_1["id"], enabled=False)
     time.sleep(3)
-    assert replicas() == 0, "another enabled schedule is still in its hibernation window"
+    assert replicas() == 0, (
+        "another enabled schedule is still in its hibernation window"
+    )
     assert_shared_state(api, is_scaled_down=True, original_replicas=INITIAL_REPLICAS)
 
     api.update_schedule(active_2["id"], enabled=False)
@@ -193,7 +222,9 @@ def test_deleting_last_active_schedule_restores_replicas(api: Api):
 
     api.delete_schedule(active_1["id"])
     time.sleep(3)
-    assert replicas() == 0, "another enabled schedule is still in its hibernation window"
+    assert replicas() == 0, (
+        "another enabled schedule is still in its hibernation window"
+    )
 
     api.delete_schedule(active_2["id"])
     wait_for_replicas(INITIAL_REPLICAS)
@@ -216,6 +247,6 @@ def test_scheduler_scales_down_and_restores_latest_replica_count(api: Api):
     assert_shared_state(api, is_scaled_down=True, original_replicas=3)
 
     # End the window now: the next scheduler tick must scale the deployment back up.
-    api.update_schedule(schedule["id"], scale_up_time=hhmm(0))
+    api.update_schedule(schedule["id"], scale_down_time=hhmm(-5), scale_up_time=hhmm(0))
     wait_for_replicas(3, timeout=SCHEDULER_TIMEOUT)
     assert_shared_state(api, is_scaled_down=False, original_replicas=3)

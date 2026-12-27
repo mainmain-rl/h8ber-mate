@@ -14,13 +14,15 @@ h8ber-mate is configured with environment variables. In Kubernetes, set them on 
 | `DB_PASSWORD` | PostgreSQL password (no `@`) | `mysecretpassword` |
 | `DB_DB` | PostgreSQL database name | `h8ber-mate` |
 | `ADMIN_EMAIL` | Email of the admin user created at startup | `admin@h8ber-mate.local` |
-| `ADMIN_PASSWORD` | Password of the admin user | `admin` |
+| `ADMIN_PASSWORD` | Password of the admin user. The default is refused unless `ENVIRONMENT=development` | `admin` |
 | `JWT_SECRET_KEY` | Secret key that signs JWT tokens | random at each start |
-| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime, in minutes | `30` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime, in minutes | `15` |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | Refresh token lifetime, in days | `7` |
 | `TIMEZONE` | Timezone the schedule times are read in | `Europe/Paris` |
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` | `INFO` |
 | `PORT` | HTTP port | `8000` |
+| `ENVIRONMENT` | `development`, `staging` or `production` | `production` |
+| `FORWARDED_ALLOW_IPS` | Addresses or ranges of the proxies in front of the app, comma-separated. Behind an ingress, set it to the ingress controller's range: otherwise all users share one login limit and the audit log shows the proxy's address | `127.0.0.1` |
 | `FLUXCD_OPTION` | Add the FluxCD snooze annotation while a deployment is scaled down | `false` |
 | `ARGOCD_OPTION` | Pause the ArgoCD Application while a deployment is scaled down ([setup](INSTALLING.md#argocd)) | `false` |
 | `ARGOCD_NAMESPACE` | Namespace of the ArgoCD Applications | `argocd` |

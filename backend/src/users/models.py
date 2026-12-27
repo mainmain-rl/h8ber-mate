@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from src.shared.auth.auth_simple import NewPassword
+
 
 class UserBase(BaseModel):
     """Base user model"""
@@ -16,7 +18,7 @@ class UserBase(BaseModel):
 class UserCreate(UserBase):
     """User creation model"""
 
-    password: str
+    password: NewPassword
     allowed_namespaces: list[str] = []  # Only used for non-admin users
 
 
@@ -24,7 +26,7 @@ class UserUpdate(BaseModel):
     """User update model"""
 
     email: str | None = None
-    password: str | None = None
+    password: NewPassword | None = None
     role: str | None = None
     is_active: bool | None = None
     allowed_namespaces: list[str] | None = None

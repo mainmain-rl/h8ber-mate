@@ -1,23 +1,10 @@
 """Database models for schedules module."""
 
-from datetime import UTC, datetime
-
-import pytz
 from sqlalchemy import Boolean, Column, DateTime, Integer, String, inspect
 from sqlalchemy.engine import Connection
 
 from src.shared.database.database import Base
-from src.shared.settings import settings
-
-# Get configured timezone
-tz = pytz.timezone(settings.TIMEZONE)
-
-
-def get_current_time():
-    """Get current time in configured timezone as naive datetime for PostgreSQL."""
-    utc_now = datetime.now(UTC)
-    local_time = utc_now.astimezone(tz)
-    return local_time.replace(tzinfo=None)
+from src.shared.database.models import get_current_time
 
 
 class ScheduleDB(Base):

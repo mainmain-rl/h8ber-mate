@@ -160,7 +160,9 @@ install when it sees one in its values.
 | `config.timezone` | `Europe/Paris` | Timezone of schedule times |
 | `config.logLevel` | `INFO` | Log level |
 | `config.accessTokenExpireMinutes` | `30` | Access token lifetime |
-| `config.fluxcdOption` / `config.argocdOption` | `false` | Add FluxCD / ArgoCD snooze labels |
+| `config.fluxcdOption` | `false` | Add the FluxCD snooze annotation while a deployment is off |
+| `config.argocdOption` | `false` | Pause the ArgoCD Application while a deployment is off, see [ArgoCD](#argocd) |
+| `config.argocdNamespace` | `argocd` | Namespace of the ArgoCD Applications |
 | `extraEnv` | `[]` | Extra container environment variables |
 | `auth.adminEmail` | `admin@example.com` | Admin user created on first start |
 | `auth.adminPassword` | generated | Admin password |
@@ -213,6 +215,8 @@ kubectl apply -f all-in-one.yaml
 
 It does not create an Ingress: add your own if you want to expose the UI outside the cluster.
 
+Upgrading an existing install keeps its Secret. If it still holds the placeholder JWT key from an earlier manifest, h8ber-mate now refuses to start: set a new `JWT_SECRET_KEY` first.
+
 ## Images
 
 Images are published on `ghcr.io/mainmain-rl/h8ber-mate` for AMD64 and ARM64:
@@ -220,8 +224,6 @@ Images are published on `ghcr.io/mainmain-rl/h8ber-mate` for AMD64 and ARM64:
 - `latest`, `X.Y` and `X.Y.Z`: official releases
 - `X.Y.Z-rc.N`: release candidates, see [RELEASING.md](RELEASING.md)
 - `dev-*`: preview images built from `dev-*` branches, for testing only
-
-Upgrading an existing install keeps its Secret. If it still holds the placeholder JWT key from an earlier manifest, h8ber-mate now refuses to start: set a new `JWT_SECRET_KEY` first.
 
 ## ArgoCD
 
@@ -255,6 +257,7 @@ subjects:
     namespace: h8ber-mate
 ```
 
+- The `patch` permission covers the whole Application, so it also lets h8ber-mate **change what ArgoCD deploys**.
 - `skip-reconcile` is **alpha** in ArgoCD (2.7 and later).
 - The **whole Application** stops syncing while any of its deployments is off.
 - Without these permissions, or for Applications outside `ARGOCD_NAMESPACE`, deployments are scaled without the pause and a warning is logged.

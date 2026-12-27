@@ -18,7 +18,7 @@ dependencies = [
     "uvloop>=0.21.0; sys_platform != 'win32'",
     "httptools>=0.6.4",
     "sqlalchemy>=2.0.36",
-    "kubernetes>=31.0.0",
+    "kubernetes>=37.0.3",
     "pydantic[email]>=2.10.3",
     "pydantic-settings>=2.6.1",
     "apscheduler>=3.10.4",

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
+from src.k8s.argocd import ResumeError
 from src.k8s.services import K8sClient, get_k8s_client
 from src.schedules.db import ScheduleDB
 from src.shared.audit import get_client_ip, log_action
@@ -14,6 +15,7 @@ from src.shared.database import get_db
 from src.shared.settings import settings
 
 from .models import Schedule, ScheduleCreate, ScheduleUpdate
+from .services import is_in_hibernation_period
 
 scheduler_router = APIRouter(prefix="/schedules", tags=["schedules"])
 
@@ -26,27 +28,6 @@ def get_current_time() -> datetime:
     utc_now = datetime.now(UTC)
     local_time = utc_now.astimezone(tz_config)
     return local_time.replace(tzinfo=None)
-
-
-def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
-    """
-    Check if current time is within the hibernation period (between scale_down and scale_up).
-    Handles both same-day and overnight periods.
-
-    Examples:
-    - scale_down=22:00, scale_up=08:00, current=23:00 → True (overnight period)
-    - scale_down=22:00, scale_up=08:00, current=07:00 → True (overnight period)
-    - scale_down=22:00, scale_up=08:00, current=10:00 → False
-    - scale_down=13:00, scale_up=14:00, current=13:30 → True (same-day period)
-    """
-    # Rows saved before hours were padded may hold "9:00"
-    scale_down_time, scale_up_time = scale_down_time.zfill(5), scale_up_time.zfill(5)
-    if scale_down_time < scale_up_time:
-        # Same-day period (e.g., 13:00 to 14:00)
-        return scale_down_time <= current_time < scale_up_time
-    else:
-        # Overnight period (e.g., 22:00 to 08:00)
-        return current_time >= scale_down_time or current_time < scale_up_time
 
 
 def _get_deployment_state(schedules: list[ScheduleDB]) -> tuple[int | None, bool, datetime | None]:
@@ -403,6 +384,12 @@ async def delete_schedule(
             )
             is_scaled_down = False
             last_scaled_at = get_current_time()
+        except ResumeError as e:
+            # Without its schedule, nothing would ever retry: keep it
+            import logging
+
+            logging.error(f"Schedule {schedule_id} kept: {e}")
+            raise HTTPException(status_code=502, detail="Schedule not deleted: ArgoCD could not be resumed. Try again.")
         except Exception as e:
             # Log error but continue with deletion
             import logging

@@ -47,7 +47,7 @@ export interface ScheduleUpdate {
 }
 
 export interface ApiError {
-  detail: string;
+  detail: string | { msg: string }[]; // a list when the request body is invalid
 }
 
 // User Management Types

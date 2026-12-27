@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 import main
 from src.schedules.models import ScheduleCreate
-from src.schedules.routes import is_in_hibernation_period
+from src.schedules.services import is_in_hibernation_period
 from src.shared.settings import Settings
 
 from .conftest import auth_headers
@@ -36,6 +36,7 @@ def test_times_are_padded_and_must_differ():
     created = ScheduleCreate(**{**SCHEDULE, "scale_down_time": "9:00"})
     assert created.scale_down_time == "09:00"
     assert not is_in_hibernation_period("9:00", "17:00", "08:00")
+    assert not is_in_hibernation_period("08:00", "08:00", "12:00")  # old rows may hold equal times
     with pytest.raises(ValidationError):
         ScheduleCreate(**{**SCHEDULE, "scale_up_time": "00:00"})
 

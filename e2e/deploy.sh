@@ -22,12 +22,13 @@ if [[ -n "$KIND_CLUSTER" ]]; then
 fi
 
 echo "::group::Deploy h8ber-mate ($IMAGE)"
-# The manifest ships no Secret: create one with the credentials the tests log in with
+# The manifest ships no Secret: create one with the credentials the tests log in with.
+# The PostgreSQL password is fixed: the database keeps the one from the first run.
 kubectl create namespace h8ber-mate --dry-run=client -o yaml | kubectl apply -f -
 kubectl create secret generic h8ber-mate-secrets -n h8ber-mate --dry-run=client -o yaml \
   --from-literal=POSTGRES_USER=h8ber-mate \
   --from-literal=POSTGRES_DB=h8ber-mate \
-  --from-literal=POSTGRES_PASSWORD="$(openssl rand -hex 24)" \
+  --from-literal=POSTGRES_PASSWORD=e2e-postgres-password \
   --from-literal=ADMIN_EMAIL=admin@example.com \
   --from-literal=ADMIN_PASSWORD="${E2E_ADMIN_PASSWORD:-ChangeThisAdminPassword123!}" \
   --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)" | kubectl apply -f -

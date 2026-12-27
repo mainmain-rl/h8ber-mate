@@ -59,6 +59,27 @@ def test_application_stays_paused_until_every_deployment_is_back(k8s):
     assert k8s.custom_api.annotations == {}
 
 
+@pytest.mark.parametrize("fluxcd", [False, True])
+def test_restoring_to_zero_replicas_still_resumes_gitops(k8s, monkeypatch, fluxcd):
+    monkeypatch.setattr(settings, "FLUXCD_OPTION", fluxcd)
+    found = k8s.apps_v1.read_namespaced_deployment("web", "n")
+    k8s.apps_v1.read_namespaced_deployment.side_effect = lambda *_: found
+    k8s.scale_down("n", "web")
+    assert k8s.custom_api.annotations[argocd.SKIP_KEY] == "true"
+    k8s.scale_up("n", "web", 0)
+    assert k8s.custom_api.annotations == {}
+    assert K8sClient.FLUXCD_ANNOTATION_KEY not in found.metadata.annotations
+
+
+@pytest.mark.parametrize("scale_error", [None, ApiException(status=500)])
+def test_a_failed_resume_is_reported(k8s, scale_error):
+    k8s.scale_down("n", "web")
+    k8s.apps_v1.replace_namespaced_deployment.side_effect = scale_error
+    k8s.custom_api.list_namespaced_custom_object = MagicMock(side_effect=ApiException(status=500))
+    with pytest.raises(argocd.ResumeError):
+        k8s.scale_up("n", "web", 1)
+
+
 def test_a_pause_set_by_the_user_is_kept(k8s):
     k8s.custom_api.annotations[argocd.SKIP_KEY] = "true"
     k8s.scale_down("n", "web")

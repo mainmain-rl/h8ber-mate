@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.schedules.db import ScheduleDB
-from src.schedules.services import SchedulerService
+from src.schedules.services import SchedulerService, is_in_hibernation_period
 
 
 @pytest.fixture
@@ -32,25 +32,25 @@ def test_scheduler_initialization():
     assert service.scheduler is not None
 
 
-def test_is_in_hibernation_period_same_day(scheduler_service):
+def test_is_in_hibernation_period_same_day():
     """Test is_in_hibernation_period for same-day periods."""
     # Same-day hibernation (e.g., lunch 13:00-14:00)
-    assert scheduler_service.is_in_hibernation_period("13:00", "14:00", "13:30") is True
-    assert scheduler_service.is_in_hibernation_period("13:00", "14:00", "12:59") is False
-    assert scheduler_service.is_in_hibernation_period("13:00", "14:00", "14:00") is False
-    assert scheduler_service.is_in_hibernation_period("13:00", "14:00", "14:01") is False
+    assert is_in_hibernation_period("13:00", "14:00", "13:30") is True
+    assert is_in_hibernation_period("13:00", "14:00", "12:59") is False
+    assert is_in_hibernation_period("13:00", "14:00", "14:00") is False
+    assert is_in_hibernation_period("13:00", "14:00", "14:01") is False
 
 
-def test_is_in_hibernation_period_overnight(scheduler_service):
+def test_is_in_hibernation_period_overnight():
     """Test is_in_hibernation_period for overnight periods."""
     # Overnight hibernation (e.g., night 20:00-08:00)
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "21:30") is True
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "23:59") is True
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "00:15") is True
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "07:59") is True
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "08:00") is False
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "09:30") is False
-    assert scheduler_service.is_in_hibernation_period("20:00", "08:00", "19:59") is False
+    assert is_in_hibernation_period("20:00", "08:00", "21:30") is True
+    assert is_in_hibernation_period("20:00", "08:00", "23:59") is True
+    assert is_in_hibernation_period("20:00", "08:00", "00:15") is True
+    assert is_in_hibernation_period("20:00", "08:00", "07:59") is True
+    assert is_in_hibernation_period("20:00", "08:00", "08:00") is False
+    assert is_in_hibernation_period("20:00", "08:00", "09:30") is False
+    assert is_in_hibernation_period("20:00", "08:00", "19:59") is False
 
 
 @pytest.mark.asyncio

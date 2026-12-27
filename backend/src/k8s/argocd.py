@@ -19,9 +19,15 @@ TRACKING_KEY = "argocd.argoproj.io/tracking-id"
 INSTANCE_LABEL = "app.kubernetes.io/instance"
 MARKER_KEY = "h8ber-mate/paused-deployments"
 REQUEST_TIMEOUT = 10
+# Annotations are enough to find our marker: do not download the full Applications
+METADATA_ONLY = {"Accept": "application/json;as=PartialObjectMetadataList;g=meta.k8s.io;v=v1"}
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
+
+
+class ResumeError(Exception):
+    """The pause could not be removed: the Application stays paused until release() is retried."""
 
 
 def _crd() -> dict:
@@ -100,7 +106,8 @@ def _pause(api: CustomObjectsApi, deployment, namespace: str, name: str) -> None
 
 
 def _release(api: CustomObjectsApi, namespace: str, name: str) -> None:
-    for app in api.list_namespaced_custom_object(**_crd(), _request_timeout=REQUEST_TIMEOUT)["items"]:
+    apps = api.list_namespaced_custom_object(**_crd(), _headers=METADATA_ONLY, _request_timeout=REQUEST_TIMEOUT)
+    for app in apps["items"]:
         paused = set(json.loads((app["metadata"].get("annotations") or {}).get(MARKER_KEY, "[]")))
         if f"{namespace}/{name}" not in paused:
             continue

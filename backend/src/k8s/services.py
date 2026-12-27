@@ -91,31 +91,32 @@ class K8sClient:
         except Exception as e:
             raise Exception(f"Failed to get replicas for deployment {name}: {e}")
 
-    def scale_deployment(self, namespace: str, name: str, replicas: int) -> None:
-        """Scale a deployment to specified replicas, pausing ArgoCD while it is at 0"""
+    def scale_deployment(self, namespace: str, name: str, replicas: int, hibernate: bool = False) -> None:
+        """Scale a deployment to specified replicas, pausing GitOps only when hibernating it.
+
+        0 replicas does not imply hibernate: a deployment that was already at 0 is restored to 0.
+        """
         scaled = False
         try:
-            self._scale_deployment(namespace, name, replicas)
+            self._scale_deployment(namespace, name, replicas, hibernate)
             scaled = True
         finally:
-            # Release after a scale-up, even a failed one (deleting a schedule does not retry),
+            # Release after a scale-up, even a failed one (deleting a schedule does not retry it),
             # and after a failed scale-down
-            if settings.ARGOCD_OPTION and (replicas > 0 or not scaled):
+            if settings.ARGOCD_OPTION and (not hibernate or not scaled):
                 try:
                     argocd.release(self.custom_api, namespace, name)
                 except Exception as e:
-                    self.__logger.error(f"Failed to resume ArgoCD for {namespace}/{name}: {e}")
-                    if scaled:
-                        raise  # the scheduler retries
+                    raise argocd.ResumeError(f"Failed to resume ArgoCD for {namespace}/{name}: {e}") from e
 
-    def _scale_deployment(self, namespace: str, name: str, replicas: int) -> None:
+    def _scale_deployment(self, namespace: str, name: str, replicas: int, hibernate: bool) -> None:
         """Set the replicas and the FluxCD annotation in one update"""
         try:
             deployment = self.get_deployment(namespace=namespace, name=name)
             annotations = dict(deployment.metadata.annotations) if deployment.metadata.annotations else {}
 
             if settings.FLUXCD_OPTION:
-                if replicas == 0:
+                if hibernate:
                     self.__logger.info(f"Scaling down {namespace}/{name}, setting FluxCD annotation to disabled")
                     annotations[self.FLUXCD_ANNOTATION_KEY] = "disabled"
                 else:
@@ -126,7 +127,7 @@ class K8sClient:
             deployment.metadata.annotations = annotations
             deployment.spec.replicas = replicas
             # ArgoCD must stop watching before the replicas go to 0
-            if settings.ARGOCD_OPTION and replicas == 0:
+            if settings.ARGOCD_OPTION and hibernate:
                 argocd.pause(self.custom_api, deployment, namespace, name)
 
             self.apps_v1.replace_namespaced_deployment(
@@ -140,7 +141,7 @@ class K8sClient:
     def scale_down(self, namespace: str, name: str) -> None:
         """Scale down deployment to 0 replicas"""
         self.__logger.info(f"Scaling down deployment {namespace}/{name} to 0 replicas")
-        self.scale_deployment(namespace=namespace, name=name, replicas=0)
+        self.scale_deployment(namespace=namespace, name=name, replicas=0, hibernate=True)
 
     def scale_up(self, namespace: str, name: str, replicas: int) -> None:
         """Scale up deployment to specified replicas"""

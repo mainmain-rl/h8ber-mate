@@ -52,4 +52,4 @@ kubectl -n h8ber-mate exec postgres-0 -- sh -c 'dropdb -U "$POSTGRES_USER" --for
 kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=1
 ```
 
-Deleting the PersistentVolumeClaim does not erase the data: the PersistentVolume uses `persistentVolumeReclaimPolicy: Retain` and a `hostPath` on the node (`/mnt/data/postgres`).
+On installs made with an earlier all-in-one manifest, deleting the PersistentVolumeClaim does not erase the data: it stays on the node (`/mnt/data/postgres`).

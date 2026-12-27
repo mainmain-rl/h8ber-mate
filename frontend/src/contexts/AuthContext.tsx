@@ -13,30 +13,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
 
-  // Auto-refresh token 5 minutes before expiration (25 minutes after login)
-  useEffect(() => {
-    if (!isAuthenticated) return;
-
-    // Refresh every 25 minutes (5 minutes before the 30-minute expiration)
-    const refreshInterval = setInterval(async () => {
-      const refreshToken = localStorage.getItem('refresh_token');
-      if (refreshToken) {
-        try {
-          const tokenData = await authAPI.refresh(refreshToken);
-          localStorage.setItem('access_token', tokenData.access_token);
-          localStorage.setItem('refresh_token', tokenData.refresh_token);
-          // Email and role don't change, no need to update
-        } catch (error) {
-          // If refresh fails, logout the user
-          console.error('Failed to refresh token:', error);
-          logout();
-        }
-      }
-    }, 25 * 60 * 1000); // 25 minutes in milliseconds
-
-    return () => clearInterval(refreshInterval);
-  }, [isAuthenticated]);
-
   // Check if token exists on mount
   useEffect(() => {
     const token = localStorage.getItem('access_token');

@@ -97,6 +97,10 @@ spec:
               value: {{ .Values.config.timezone | quote }}
             - name: ACCESS_TOKEN_EXPIRE_MINUTES
               value: {{ .Values.config.accessTokenExpireMinutes | quote }}
+            {{- with .Values.config.forwardedAllowIps }}
+            - name: FORWARDED_ALLOW_IPS
+              value: {{ . | quote }}
+            {{- end }}
             - name: FLUXCD_OPTION
               value: {{ .Values.config.fluxcdOption | quote }}
             - name: ARGOCD_OPTION

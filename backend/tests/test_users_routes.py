@@ -57,7 +57,7 @@ async def test_get_user_not_found(client, admin_user):
 async def test_create_user_with_namespaces(client, admin_user, session_factory):
     response = await client.post(
         "/api/users",
-        json={"email": "new@example.com", "password": "secret", "role": "user", "allowed_namespaces": ["ns1", "ns2"]},
+        json={"email": "new@example.com", "password": "secret-password", "role": "user", "allowed_namespaces": ["ns1", "ns2"]},
         headers=auth_headers(admin_user),
     )
 
@@ -68,13 +68,13 @@ async def test_create_user_with_namespaces(client, admin_user, session_factory):
 
     async with session_factory() as session:
         user = (await session.execute(select(UserDB).where(UserDB.email == "new@example.com"))).scalar_one()
-        assert verify_password("secret", user.hashed_password)
+        assert verify_password("secret-password", user.hashed_password)
 
 
 async def test_create_admin_ignores_namespaces(client, admin_user, session_factory):
     response = await client.post(
         "/api/users",
-        json={"email": "boss@example.com", "password": "secret", "role": "admin", "allowed_namespaces": ["ns1"]},
+        json={"email": "boss@example.com", "password": "secret-password", "role": "admin", "allowed_namespaces": ["ns1"]},
         headers=auth_headers(admin_user),
     )
 
@@ -88,7 +88,7 @@ async def test_create_admin_ignores_namespaces(client, admin_user, session_facto
 async def test_create_user_rejects_duplicate_email(client, admin_user, regular_user):
     response = await client.post(
         "/api/users",
-        json={"email": regular_user.email, "password": "secret"},
+        json={"email": regular_user.email, "password": "secret-password"},
         headers=auth_headers(admin_user),
     )
 
@@ -99,7 +99,7 @@ async def test_create_user_rejects_duplicate_email(client, admin_user, regular_u
 async def test_create_user_rejects_unknown_role(client, admin_user):
     response = await client.post(
         "/api/users",
-        json={"email": "x@example.com", "password": "secret", "role": "root"},
+        json={"email": "x@example.com", "password": "secret-password", "role": "root"},
         headers=auth_headers(admin_user),
     )
 
@@ -187,3 +187,10 @@ async def test_delete_user_not_found(client, admin_user):
     response = await client.delete("/api/users/999", headers=auth_headers(admin_user))
 
     assert response.status_code == 404
+
+
+async def test_admin_cannot_demote_or_deactivate_themselves(client, admin_user):
+    url, headers = f"/api/users/{admin_user.id}", auth_headers(admin_user)
+    for change in ({"role": "user"}, {"is_active": False}):
+        assert (await client.patch(url, json=change, headers=headers)).status_code == 400
+    assert (await client.patch(url, json={"role": "admin", "is_active": True}, headers=headers)).status_code == 200

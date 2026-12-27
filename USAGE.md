@@ -6,7 +6,7 @@
 kubectl label namespace my-app h8ber-mate/enabled=true
 ```
 
-Only labeled namespaces appear in the UI and accept schedules.
+Only labeled namespaces appear in the UI and accept schedules. If you remove the label, existing schedules stop turning deployments off; those already off are still turned back on at their scale-up time.
 
 ## 2. Create a schedule
 
@@ -26,7 +26,7 @@ Only labeled namespaces appear in the UI and accept schedules.
 # 1. Sign in to get a token
 curl -X POST http://localhost:8000/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email": "admin@h8ber-mate.local", "password": "admin"}'
+  -d '{"email": "admin@h8ber-mate.local", "password": "YOUR_PASSWORD"}'
 
 # 2. Create a schedule
 curl -X POST http://localhost:8000/api/schedules \
@@ -84,7 +84,7 @@ Enabling and disabling act right away:
 
 ## 6. Delete a schedule
 
-Deleting a schedule scales the deployment back up to its original replica count, unless another enabled schedule is active.
+Deleting a schedule scales the deployment back up to its original replica count, unless another enabled schedule is active. If Kubernetes refuses the scale-up, the schedule is kept and the API answers 502: try again.
 
 ## How it works
 
@@ -135,6 +135,6 @@ All endpoints are under `/api`. The full, interactive documentation is at `/api/
 | `GET` | `/api/api-keys` | List your API keys |
 | `POST` | `/api/api-keys` | Create an API key |
 | `DELETE` | `/api/api-keys/{id}` | Delete an API key |
-| `GET` | `/api/health` | Health check (used by the probes) |
+| `GET` | `/api/health` | Health check, with the database (used by the readiness probe) |
 | `GET` | `/api/ready` | Readiness check |
-| `GET` | `/api/live` | Liveness check |
+| `GET` | `/api/live` | Liveness check, without the database (used by the liveness probe) |

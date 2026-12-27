@@ -1,6 +1,6 @@
 """Route-level regression tests for schedules sharing a deployment."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -74,14 +74,12 @@ async def test_create_schedule_allows_multiple_schedules_for_one_deployment(db_s
     k8s_client.is_namespace_allowed.return_value = True
     k8s_client.get_deployment_replicas.return_value = 3
     current_user = {"email": "admin@example.com", "role": "admin", "allowed_namespaces": []}
-    fixed_now = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+    fixed_now = datetime(2026, 1, 1, 10, 0)
 
     with (
-        patch("src.schedules.routes.datetime") as datetime_mock,
+        patch("src.schedules.routes.get_current_time", return_value=fixed_now),
         patch("src.schedules.routes.log_action", new_callable=AsyncMock),
     ):
-        datetime_mock.now.return_value = fixed_now
-
         for scale_down_time, scale_up_time in (("22:00", "08:00"), ("13:00", "14:00")):
             await create_schedule(
                 ScheduleCreate(
@@ -107,14 +105,12 @@ async def test_disabling_schedule_keeps_deployment_down_for_another_active_sched
     await add_scaled_down_schedules(db_session)
     k8s_client = MagicMock()
     current_user = {"email": "admin@example.com", "role": "admin", "allowed_namespaces": []}
-    fixed_now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    fixed_now = datetime(2026, 1, 1, 12, 0)
 
     with (
-        patch("src.schedules.routes.datetime") as datetime_mock,
+        patch("src.schedules.routes.get_current_time", return_value=fixed_now),
         patch("src.schedules.routes.log_action", new_callable=AsyncMock),
     ):
-        datetime_mock.now.return_value = fixed_now
-
         await update_schedule(
             1,
             ScheduleUpdate(enabled=False),
@@ -124,7 +120,7 @@ async def test_disabling_schedule_keeps_deployment_down_for_another_active_sched
             k8s_client,
         )
 
-    k8s_client.scale_deployment.assert_not_called()
+    k8s_client.scale_up.assert_not_called()
     remaining = await db_session.get(ScheduleDB, 2)
     assert remaining is not None
     assert remaining.enabled is True
@@ -140,14 +136,12 @@ async def test_disabling_last_active_schedule_restores_deployment(db_session):
     await db_session.commit()
     k8s_client = MagicMock()
     current_user = {"email": "admin@example.com", "role": "admin", "allowed_namespaces": []}
-    fixed_now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    fixed_now = datetime(2026, 1, 1, 12, 0)
 
     with (
-        patch("src.schedules.routes.datetime") as datetime_mock,
+        patch("src.schedules.routes.get_current_time", return_value=fixed_now),
         patch("src.schedules.routes.log_action", new_callable=AsyncMock),
     ):
-        datetime_mock.now.return_value = fixed_now
-
         await update_schedule(
             1,
             ScheduleUpdate(enabled=False),
@@ -157,7 +151,7 @@ async def test_disabling_last_active_schedule_restores_deployment(db_session):
             k8s_client,
         )
 
-    k8s_client.scale_deployment.assert_called_once_with("test-ns", "test-deployment", 3)
+    k8s_client.scale_up.assert_called_once_with("test-ns", "test-deployment", 3)
     assert remaining.is_scaled_down is False
 
 
@@ -176,7 +170,7 @@ async def test_deleting_schedule_keeps_deployment_down_for_another_active_schedu
             k8s_client,
         )
 
-    k8s_client.scale_deployment.assert_not_called()
+    k8s_client.scale_up.assert_not_called()
     remaining = await db_session.get(ScheduleDB, 2)
     assert remaining is not None
     assert remaining.enabled is True
@@ -202,14 +196,12 @@ async def test_enabling_schedule_in_its_window_records_latest_replica_count(db_s
     k8s_client = MagicMock()
     k8s_client.get_deployment_replicas.return_value = 5
     current_user = {"email": "admin@example.com", "role": "admin", "allowed_namespaces": []}
-    fixed_now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    fixed_now = datetime(2026, 1, 1, 12, 0)
 
     with (
-        patch("src.schedules.routes.datetime") as datetime_mock,
+        patch("src.schedules.routes.get_current_time", return_value=fixed_now),
         patch("src.schedules.routes.log_action", new_callable=AsyncMock),
     ):
-        datetime_mock.now.return_value = fixed_now
-
         await update_schedule(
             1,
             ScheduleUpdate(enabled=True),

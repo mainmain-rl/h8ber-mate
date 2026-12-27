@@ -1,10 +1,13 @@
 """Audit logging utilities."""
 
 import json
+import logging
 from typing import Any
 
 from fastapi import Request
-from loguru import logger
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)  # keep the audit trail when LOG_LEVEL is higher
 
 
 async def log_action(
@@ -26,36 +29,19 @@ async def log_action(
         details: Additional details about the action
         ip_address: IP address of the client
     """
-    log_data = {
-        "user_email": user_email,
-        "action": action,
-        "resource_type": resource_type,
-        "resource_id": resource_id,
-        "ip_address": ip_address,
-    }
-
-    if details:
-        log_data["details"] = json.dumps(details)
-
     logger.info(
-        f"AUDIT: {action} | User: {user_email} | Resource: {resource_type}/{resource_id} | IP: {ip_address}", extra=log_data
+        "AUDIT: %s | User: %s | Resource: %s/%s | IP: %s | Details: %s",
+        action,
+        user_email,
+        resource_type,
+        resource_id,
+        ip_address,
+        json.dumps(details or {}),
     )
 
 
 def get_client_ip(request: Request) -> str:
-    """Get client IP address from request, handling proxies."""
-    # Check X-Forwarded-For header (for proxies)
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        # Take the first IP if multiple are present
-        return forwarded.split(",")[0].strip()
-
-    # Check X-Real-IP header (alternative proxy header)
-    real_ip = request.headers.get("X-Real-IP")
-    if real_ip:
-        return real_ip
-
-    # Fall back to direct client
+    """Client IP. Behind a proxy, uvicorn fills it in when FORWARDED_ALLOW_IPS trusts that proxy."""
     if request.client:
         return request.client.host
 

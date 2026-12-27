@@ -55,6 +55,31 @@ async def test_change_password(client, regular_user, session_factory):
         assert verify_password("brand-new", user.hashed_password)
 
 
+async def test_new_password_ends_existing_sessions(client, admin_user, regular_user):
+    async def session_survives(change) -> bool:
+        tokens = (await login(client, regular_user.email, USER_PASSWORD)).json()
+        assert (await change()).status_code == 200
+        response = await client.post("/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]})
+        return response.status_code == 200
+
+    body = {"current_password": USER_PASSWORD, "new_password": USER_PASSWORD}
+    headers = auth_headers(regular_user)
+    assert not await session_survives(lambda: client.post("/api/auth/change-password", json=body, headers=headers))
+    url, admin = f"/api/users/{regular_user.id}", auth_headers(admin_user)
+    assert not await session_survives(lambda: client.patch(url, json={"password": USER_PASSWORD}, headers=admin))
+    assert await session_survives(lambda: client.patch(url, json={"role": "user"}, headers=admin))
+
+
+async def test_weak_or_too_long_passwords_are_rejected(client, admin_user):
+    headers = auth_headers(admin_user)
+    for password in ("", "short", "é" * 40):
+        body = {"email": "new@example.com", "password": password}
+        assert (await client.post("/api/users", json=body, headers=headers)).status_code == 422
+        body = {"current_password": ADMIN_PASSWORD, "new_password": password}
+        assert (await client.post("/api/auth/change-password", json=body, headers=headers)).status_code == 422
+    assert (await login(client, admin_user.email, "a" * 80)).status_code == 401
+
+
 async def test_change_password_rejects_wrong_current_password(client, regular_user):
     response = await client.post(
         "/api/auth/change-password",
@@ -99,14 +124,18 @@ async def test_logout_revokes_refresh_token(client, admin_user):
     assert again.status_code == 200
 
 
-async def test_expired_refresh_token_is_revoked(db_session, admin_user):
+async def test_expired_refresh_token_is_rejected_then_removed(db_session, admin_user):
     db_token, plain = await auth_simple.create_refresh_token(db_session, admin_user.id)
     db_token.expires_at = get_current_time() - timedelta(minutes=1)
     await db_session.commit()
 
     assert await auth_simple.verify_and_get_user_from_refresh_token(db_session, plain) is None
-    await db_session.refresh(db_token)
-    assert db_token.is_revoked is True
+
+    # The next login removes it
+    await auth_simple.create_refresh_token(db_session, admin_user.id)
+    hashes = (await db_session.execute(select(RefreshTokenDB.token_hash))).scalars().all()
+    assert auth_simple.hash_refresh_token(plain) not in hashes
+    assert len(hashes) == 1
 
 
 async def test_refresh_token_of_inactive_user_is_rejected(db_session, admin_user):
@@ -122,7 +151,7 @@ async def test_refresh_tokens_are_hashed(db_session, admin_user):
 
     stored = (await db_session.execute(select(RefreshTokenDB))).scalar_one()
     assert stored.token_hash != plain
-    assert auth_simple.verify_refresh_token(plain, stored.token_hash)
+    assert stored.token_hash == auth_simple.hash_refresh_token(plain)
 
 
 async def test_invalid_jwt_is_rejected(client, admin_user):

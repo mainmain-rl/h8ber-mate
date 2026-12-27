@@ -70,7 +70,9 @@ def test_get_deployment_replicas(k8s_client):
     replicas = k8s_client.get_deployment_replicas("test-namespace", "test-deployment")
 
     # Verify the correct method was called
-    k8s_client.apps_v1.read_namespaced_deployment.assert_called_once_with("test-deployment", "test-namespace")
+    k8s_client.apps_v1.read_namespaced_deployment.assert_called_once_with(
+        "test-deployment", "test-namespace", _request_timeout=10
+    )
 
     # Check that the correct number of replicas was returned
     assert replicas == 3
@@ -97,7 +99,7 @@ async def test_list_deployments(k8s_client):
     deployments = k8s_client.list_deployments("test-namespace")
 
     # Verify the correct method was called
-    k8s_client.apps_v1.list_namespaced_deployment.assert_called_once_with("test-namespace")
+    k8s_client.apps_v1.list_namespaced_deployment.assert_called_once_with("test-namespace", _request_timeout=10)
 
     # Check that the deployment was returned
     assert len(deployments) == 1

@@ -2,14 +2,14 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ApiKeyCreate(BaseModel):
     """Request model for creating an API key"""
 
     name: str
-    expires_in_days: int | None = None  # Optional expiration in days
+    expires_in_days: int | None = Field(None, ge=1, le=36500)  # None = never expires
 
 
 class ApiKeyResponse(BaseModel):

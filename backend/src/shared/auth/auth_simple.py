@@ -1,20 +1,31 @@
 """Authentication using database and JWT tokens."""
 
 import datetime
+import hashlib
 import secrets
+from typing import Annotated
 
-import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from pydantic import AfterValidator, Field
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.shared.database.database import get_db, verify_password
-from src.shared.database.models import RefreshTokenDB, UserDB, UserNamespaceDB
+from src.shared.database.models import RefreshTokenDB, UserDB, UserNamespaceDB, get_current_time
 from src.shared.settings import settings
 
 security = HTTPBearer()
+
+
+def _fits_bcrypt(password: str) -> str:
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("password must be at most 72 bytes long")
+    return password
+
+
+NewPassword = Annotated[str, Field(min_length=8), AfterValidator(_fits_bcrypt)]
 
 
 def create_access_token(data: dict, expires_delta: datetime.timedelta | None = None) -> str:
@@ -169,15 +180,8 @@ def generate_refresh_token() -> str:
 
 
 def hash_refresh_token(token: str) -> str:
-    """Hash a refresh token using bcrypt"""
-    salt = bcrypt.gensalt()
-    hashed = bcrypt.hashpw(token.encode("utf-8"), salt)
-    return hashed.decode("utf-8")
-
-
-def verify_refresh_token(plain_token: str, hashed_token: str) -> bool:
-    """Verify a refresh token against its hash"""
-    return bcrypt.checkpw(plain_token.encode("utf-8"), hashed_token.encode("utf-8"))
+    """SHA-256 is enough: the token is long and random, so it cannot be guessed from its hash like a password."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 async def create_refresh_token(db: AsyncSession, user_id: int) -> tuple[RefreshTokenDB, str]:
@@ -186,9 +190,7 @@ async def create_refresh_token(db: AsyncSession, user_id: int) -> tuple[RefreshT
     Returns:
         Tuple of (RefreshTokenDB instance, plain refresh token)
     """
-    from datetime import timedelta
-
-    from src.shared.database.models import get_current_time
+    await db.execute(delete(RefreshTokenDB).where(RefreshTokenDB.expires_at < get_current_time()))
 
     # Generate the refresh token
     refresh_token = generate_refresh_token()
@@ -197,7 +199,7 @@ async def create_refresh_token(db: AsyncSession, user_id: int) -> tuple[RefreshT
     token_hash = hash_refresh_token(refresh_token)
 
     # Calculate expiration date (7 days from now)
-    expires_at = get_current_time() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    expires_at = get_current_time() + datetime.timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
 
     # Create database record
     db_token = RefreshTokenDB(
@@ -219,32 +221,17 @@ async def verify_and_get_user_from_refresh_token(db: AsyncSession, refresh_token
     Returns:
         UserDB instance if valid and active, None otherwise
     """
-    from src.shared.database.models import get_current_time
-
-    # Get all non-revoked refresh tokens
-    result = await db.execute(select(RefreshTokenDB).where(RefreshTokenDB.is_revoked.is_(False)))
-    potential_tokens = result.scalars().all()
-
-    # Verify the token against each potential match
-    for db_token in potential_tokens:
-        if verify_refresh_token(refresh_token, db_token.token_hash):
-            # Check if token is expired
-            if get_current_time() > db_token.expires_at:
-                # Revoke expired token
-                db_token.is_revoked = True
-                await db.commit()
-                return None
-
-            # Get the user associated with this refresh token
-            result = await db.execute(select(UserDB).where(UserDB.id == db_token.user_id))
-            user = result.scalar_one_or_none()
-
-            if user and user.is_active:
-                return user
-
-            return None
-
-    return None
+    result = await db.execute(
+        select(UserDB)
+        .join(RefreshTokenDB, RefreshTokenDB.user_id == UserDB.id)
+        .where(
+            RefreshTokenDB.token_hash == hash_refresh_token(refresh_token),
+            RefreshTokenDB.is_revoked.is_(False),
+            RefreshTokenDB.expires_at > get_current_time(),
+            UserDB.is_active,
+        )
+    )
+    return result.scalar_one_or_none()
 
 
 async def revoke_refresh_token(db: AsyncSession, refresh_token: str) -> bool:
@@ -253,15 +240,15 @@ async def revoke_refresh_token(db: AsyncSession, refresh_token: str) -> bool:
     Returns:
         True if token was revoked, False if not found
     """
-    # Get all non-revoked refresh tokens
-    result = await db.execute(select(RefreshTokenDB).where(RefreshTokenDB.is_revoked.is_(False)))
-    potential_tokens = result.scalars().all()
+    result = await db.execute(
+        update(RefreshTokenDB)
+        .where(RefreshTokenDB.token_hash == hash_refresh_token(refresh_token), RefreshTokenDB.is_revoked.is_(False))
+        .values(is_revoked=True)
+    )
+    await db.commit()
+    return result.rowcount > 0
 
-    # Find and revoke the matching token
-    for db_token in potential_tokens:
-        if verify_refresh_token(refresh_token, db_token.token_hash):
-            db_token.is_revoked = True
-            await db.commit()
-            return True
 
-    return False
+async def revoke_user_refresh_tokens(db: AsyncSession, user_id: int) -> None:
+    """End all sessions of a user. The caller commits, together with the password change."""
+    await db.execute(update(RefreshTokenDB).where(RefreshTokenDB.user_id == user_id).values(is_revoked=True))

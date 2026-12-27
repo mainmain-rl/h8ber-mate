@@ -19,7 +19,7 @@ dependencies = [
     "httptools>=0.6.4",
     "sqlalchemy>=2.0.36",
     "kubernetes>=37.0.3",
-    "pydantic[email]>=2.10.3",
+    "pydantic>=2.10.3",
     "pydantic-settings>=2.6.1",
     "apscheduler>=3.10.4",
     "python-dotenv>=1.0.1",
@@ -28,9 +28,8 @@ dependencies = [
     "greenlet>=3.0.0",
     "pyjwt>=2.10.0",
     "bcrypt>=4.0.0",
-    "python-multipart>=0.0.9",
-    "pytz>=2025.2",
-    "loguru>=0.7.3",
+    # The runtime image may lack older names such as US/Central
+    "tzdata>=2025.2",
     "slowapi>=0.1.9",
 ]
 
@@ -52,13 +51,10 @@ target-version = "py313"
 select = ["E", "F", "I", "N", "W", "UP"]
 ignore = []
 
-[tool.black]
-line-length = 130
-target-version = ["py313"]
-
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "--maxfail=3 --disable-warnings"
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

@@ -19,7 +19,7 @@ The versions are pinned in `.mise.toml`: with [mise](https://mise.jdx.dev/), `mi
 ```bash
 cd backend
 uv sync --group dev
-uv run python main.py
+ENVIRONMENT=development uv run python main.py   # sign in as admin@h8ber-mate.local / admin
 # API at http://localhost:8000
 # Swagger docs at http://localhost:8000/api/docs
 ```
@@ -58,6 +58,7 @@ uv run pytest --cov=src
 # Frontend lint, type-check and build
 cd frontend
 npm run lint
+npm test
 npm run build
 ```
 

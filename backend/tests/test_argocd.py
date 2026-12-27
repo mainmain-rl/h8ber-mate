@@ -6,7 +6,7 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 from src.k8s import argocd
-from src.k8s.services import K8sClient
+from src.k8s.services import DeploymentNotFound, K8sClient
 from src.shared.settings import settings
 
 
@@ -41,7 +41,7 @@ def k8s(monkeypatch):
     client.apps_v1 = MagicMock()
     client.custom_api = FakeArgo()
 
-    def deployment(name, namespace):
+    def deployment(name, namespace, **_):
         found = MagicMock()
         found.metadata.annotations = {argocd.TRACKING_KEY: f"shop:apps/Deployment:{namespace}/{name}"}
         return found
@@ -63,7 +63,7 @@ def test_application_stays_paused_until_every_deployment_is_back(k8s):
 def test_restoring_to_zero_replicas_still_resumes_gitops(k8s, monkeypatch, fluxcd):
     monkeypatch.setattr(settings, "FLUXCD_OPTION", fluxcd)
     found = k8s.apps_v1.read_namespaced_deployment("web", "n")
-    k8s.apps_v1.read_namespaced_deployment.side_effect = lambda *_: found
+    k8s.apps_v1.read_namespaced_deployment.side_effect = lambda *_, **__: found
     k8s.scale_down("n", "web")
     assert k8s.custom_api.annotations[argocd.SKIP_KEY] == "true"
     k8s.scale_up("n", "web", 0)
@@ -90,7 +90,7 @@ def test_a_pause_set_by_the_user_is_kept(k8s):
 def test_application_is_resumed_when_the_deployment_was_deleted_while_off(k8s):
     k8s.scale_down("n", "web")
     k8s.apps_v1.read_namespaced_deployment.side_effect = ApiException(status=404)
-    with pytest.raises(Exception, match="Failed to scale"):
+    with pytest.raises(DeploymentNotFound):
         k8s.scale_up("n", "web", 1)
     assert k8s.custom_api.annotations == {}
 

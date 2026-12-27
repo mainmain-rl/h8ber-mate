@@ -57,55 +57,63 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+const clearSession = () => {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  localStorage.removeItem('user_email');
+  localStorage.removeItem('user_role');
+  window.location.href = '/login';
+};
+
+// A refresh token works only once: requests that fail together must share one refresh.
+let refreshing: Promise<string> | null = null;
+
+const refreshAccessToken = (refreshToken: string): Promise<string> => {
+  refreshing ??= authAPI
+    .refresh(refreshToken)
+    .then((tokenData) => {
+      localStorage.setItem('access_token', tokenData.access_token);
+      localStorage.setItem('refresh_token', tokenData.refresh_token);
+      return tokenData.access_token;
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+};
+
+// On these, a 401 is the answer itself, not an expired access token.
+const NO_REFRESH_URLS = ['/auth/login', '/auth/refresh', '/auth/logout'];
+
 // Response interceptor to handle errors and auto-refresh tokens
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError<ApiError>) => {
     const originalRequest = error.config;
 
-    // If error is 401 and we haven't tried to refresh yet
-    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
-      originalRequest._retry = true;
+    if (error.response?.status !== 401 || !originalRequest || NO_REFRESH_URLS.includes(originalRequest.url ?? '')) {
+      return Promise.reject(error);
+    }
 
-      try {
-        // Try to refresh the token
-        const refreshToken = localStorage.getItem('refresh_token');
-        if (refreshToken) {
-          const tokenData = await authAPI.refresh(refreshToken);
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (originalRequest._retry || !refreshToken) {
+      clearSession();
+      return Promise.reject(error);
+    }
+    originalRequest._retry = true;
 
-          // Update tokens in localStorage
-          localStorage.setItem('access_token', tokenData.access_token);
-          localStorage.setItem('refresh_token', tokenData.refresh_token);
-
-          // Update authorization header for the original request
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${tokenData.access_token}`;
-          }
-
-          // Retry the original request with new token
-          return api(originalRequest);
-        }
-      } catch (refreshError) {
-        // Refresh failed, logout user
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user_email');
-        localStorage.removeItem('user_role');
-        window.location.href = '/login';
-        return Promise.reject(refreshError);
+    try {
+      await refreshAccessToken(refreshToken);
+    } catch (refreshError) {
+      // Only a refused token ends the session, not a network error or the rate limit
+      if (axios.isAxiosError(refreshError) && refreshError.response?.status === 401) {
+        clearSession();
       }
+      return Promise.reject(refreshError);
     }
 
-    // If not 401 or refresh failed, reject the error
-    if (error.response?.status === 401) {
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      localStorage.removeItem('user_email');
-      localStorage.removeItem('user_role');
-      window.location.href = '/login';
-    }
-
-    return Promise.reject(error);
+    // The request interceptor adds the new token
+    return api(originalRequest);
   }
 );
 
@@ -145,11 +153,6 @@ export const schedulesAPI = {
     return response.data;
   },
 
-  getById: async (id: number): Promise<Schedule> => {
-    const response = await api.get<Schedule>(`/schedules/${id}`);
-    return response.data;
-  },
-
   create: async (schedule: ScheduleCreate): Promise<Schedule> => {
     const response = await api.post<Schedule>('/schedules', schedule);
     return response.data;
@@ -182,20 +185,10 @@ export const k8sAPI = {
 
 // Users API
 export const usersAPI = {
-  getMe: async (): Promise<User> => {
-    const response = await api.get<User>('/users/me');
-    return response.data;
-  },
-
   getAll: async (skip = 0, limit = 100): Promise<UserListResponse> => {
     const response = await api.get<UserListResponse>('/users', {
       params: { skip, limit },
     });
-    return response.data;
-  },
-
-  getById: async (id: number): Promise<User> => {
-    const response = await api.get<User>(`/users/${id}`);
     return response.data;
   },
 

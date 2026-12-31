@@ -27,7 +27,7 @@ Add the Helm repository, then install the chart pinned to a release:
 ```bash
 helm repo add h8ber-mate https://mainmain-rl.github.io/h8ber-mate
 helm repo update
-VERSION=0.2.1 # x-release-please-version
+VERSION=0.2.2 # x-release-please-version
 helm install h8ber-mate h8ber-mate/h8ber-mate \
   --version "$VERSION" \
   --namespace h8ber-mate --create-namespace

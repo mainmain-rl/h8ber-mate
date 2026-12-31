@@ -109,7 +109,7 @@ kubectl label namespace my-dev-namespace h8ber-mate/enabled=true
 # 2. Install the Helm chart, pinned to a release (database options: see INSTALLING.md)
 helm repo add h8ber-mate https://mainmain-rl.github.io/h8ber-mate
 helm install h8ber-mate h8ber-mate/h8ber-mate \
-  --version 0.2.1 --namespace h8ber-mate --create-namespace # x-release-please-version
+  --version 0.2.2 --namespace h8ber-mate --create-namespace # x-release-please-version
 
 # 3. Open the UI at http://localhost:8000
 kubectl port-forward -n h8ber-mate svc/h8ber-mate 8000:80

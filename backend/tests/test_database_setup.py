@@ -1,15 +1,15 @@
 """Tests for database session helpers, default admin creation and audit helpers."""
 
-import json
+import logging
 
-from loguru import logger
+import pytest
 from sqlalchemy import select
 from starlette.requests import Request
 
 from src.shared import audit
 from src.shared.database import database
 from src.shared.database.models import UserDB
-from src.shared.settings import DatabaseType, settings
+from src.shared.settings import DatabaseType, Environment, settings
 
 
 async def test_get_db_yields_a_session(monkeypatch, session_factory):
@@ -21,7 +21,18 @@ async def test_get_db_yields_a_session(monkeypatch, session_factory):
     await generator.aclose()
 
 
+async def test_public_admin_password_is_refused_outside_development(monkeypatch, engine, session_factory):
+    monkeypatch.setattr(database, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", "admin")
+    with pytest.raises(RuntimeError, match="ADMIN_PASSWORD"):
+        await database.create_default_admin()
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", Environment.DEVELOPMENT)
+    await database.create_default_admin()
+
+
 async def test_init_db_creates_schema_and_default_admin(monkeypatch, engine, session_factory):
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", "not-the-default")
     monkeypatch.setattr(database, "engine", engine)
     monkeypatch.setattr(database, "AsyncSessionLocal", session_factory)
 
@@ -57,21 +68,18 @@ def make_request(headers: dict[str, str], client=("10.0.0.9", 1234)) -> Request:
     return Request(scope)
 
 
-def test_get_client_ip_prefers_proxy_headers():
-    assert audit.get_client_ip(make_request({"X-Forwarded-For": "1.1.1.1, 2.2.2.2"})) == "1.1.1.1"
-    assert audit.get_client_ip(make_request({"X-Real-IP": "3.3.3.3"})) == "3.3.3.3"
-    assert audit.get_client_ip(make_request({})) == "10.0.0.9"
+def test_get_client_ip_ignores_headers_anyone_can_send():
+    assert audit.get_client_ip(make_request({"X-Forwarded-For": "1.1.1.1", "X-Real-IP": "3.3.3.3"})) == "10.0.0.9"
     assert audit.get_client_ip(make_request({}, client=None)) == "unknown"
 
 
-async def test_log_action_writes_audit_line():
-    messages = []
-    sink = logger.add(lambda message: messages.append(message.record), level="INFO")
-    try:
-        await audit.log_action("a@example.com", "do_thing", "thing", "1", details={"k": "v"}, ip_address="1.2.3.4")
-    finally:
-        logger.remove(sink)
+async def test_log_action_writes_audit_line_with_details(caplog):
+    caplog.set_level(logging.WARNING)  # LOG_LEVEL=WARNING must not hide the audit trail
+    logging.getLogger("src.shared.audit").setLevel(logging.INFO)
+    caplog.handler.setLevel(logging.NOTSET)
 
-    [record] = messages
-    assert "AUDIT: do_thing" in record["message"]
-    assert json.dumps({"k": "v"}) in str(record["extra"])
+    await audit.log_action("{a}@example.com", "do_thing", "thing", "1", details={"k": "v"}, ip_address="1.2.3.4")
+
+    [record] = caplog.records
+    assert "AUDIT: do_thing | User: {a}@example.com" in record.getMessage()
+    assert '{"k": "v"}' in record.getMessage()

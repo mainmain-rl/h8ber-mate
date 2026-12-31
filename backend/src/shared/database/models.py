@@ -1,8 +1,8 @@
 """Shared database models - owned by shared module, used by auth, users, api_keys."""
 
-from datetime import UTC, datetime
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-import pytz
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
@@ -10,15 +10,10 @@ from src.shared.settings import settings
 
 from .database import Base
 
-# Get configured timezone
-tz = pytz.timezone(settings.TIMEZONE)
 
-
-def get_current_time():
+def get_current_time() -> datetime:
     """Get current time in configured timezone as naive datetime for PostgreSQL."""
-    utc_now = datetime.now(UTC)
-    local_time = utc_now.astimezone(tz)
-    return local_time.replace(tzinfo=None)
+    return datetime.now(ZoneInfo(settings.TIMEZONE)).replace(tzinfo=None)
 
 
 class UserDB(Base):

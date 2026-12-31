@@ -13,6 +13,10 @@ if TYPE_CHECKING:
     from src.schedules import DeploymentInfo
 
 
+class DeploymentNotFound(Exception):  # noqa: N818
+    """The deployment does not exist (any more)."""
+
+
 class K8sClient:
     """Kubernetes client wrapper"""
 
@@ -32,19 +36,11 @@ class K8sClient:
         self.core_v1 = client.CoreV1Api()
         self.custom_api = client.CustomObjectsApi()
 
-    # def list_namespaces(self) -> list[str]:
-    #     """List all namespaces"""
-    #     try:
-    #         namespaces = self.core_v1.list_namespace()
-    #         return [ns.metadata.name for ns in namespaces.items]
-    #     except ApiException as e:
-    #         raise Exception(f"Failed to list namespaces: {e}")
-
     def list_allowed_namespaces(self, label_key: str, label_value: str) -> list[str]:
         """List only namespaces with specific label"""
         try:
             label_selector = f"{label_key}={label_value}"
-            namespaces = self.core_v1.list_namespace(label_selector=label_selector)
+            namespaces = self.core_v1.list_namespace(label_selector=label_selector, _request_timeout=argocd.REQUEST_TIMEOUT)
             return [ns.metadata.name for ns in namespaces.items]
         except ApiException as e:
             raise Exception(f"Failed to list allowed namespaces: {e}")
@@ -52,7 +48,7 @@ class K8sClient:
     def is_namespace_allowed(self, namespace: str, label_key: str, label_value: str) -> bool:
         """Check if a namespace has the required label"""
         try:
-            ns = self.core_v1.read_namespace(namespace)
+            ns = self.core_v1.read_namespace(namespace, _request_timeout=argocd.REQUEST_TIMEOUT)
             labels = ns.metadata.labels or {}
             return labels.get(label_key) == label_value
         except ApiException:
@@ -62,7 +58,7 @@ class K8sClient:
         """List all deployments in a namespace"""
         from src.schedules import DeploymentInfo
         try:
-            deployments = self.apps_v1.list_namespaced_deployment(namespace)
+            deployments = self.apps_v1.list_namespaced_deployment(namespace, _request_timeout=argocd.REQUEST_TIMEOUT)
             result = []
             for deploy in deployments.items:
                 info = DeploymentInfo(
@@ -79,9 +75,10 @@ class K8sClient:
     def get_deployment(self, namespace: str, name: str) -> V1Deployment:
         """Get a specific deployment"""
         try:
-            return self.apps_v1.read_namespaced_deployment(name, namespace)
+            return self.apps_v1.read_namespaced_deployment(name, namespace, _request_timeout=argocd.REQUEST_TIMEOUT)
         except ApiException as e:
-            raise Exception(f"Failed to get deployment {name} in namespace {namespace}: {e}")
+            error = DeploymentNotFound if e.status == 404 else Exception
+            raise error(f"Failed to get deployment {name} in namespace {namespace}: {e}")
 
     def get_deployment_replicas(self, namespace: str, name: str) -> int:
         """Get current replica count of a deployment"""
@@ -133,8 +130,11 @@ class K8sClient:
             self.apps_v1.replace_namespaced_deployment(
                 name=name,
                 namespace=namespace,
-                body=deployment
+                body=deployment,
+                _request_timeout=argocd.REQUEST_TIMEOUT,
             )
+        except DeploymentNotFound:
+            raise
         except Exception as e:
             raise Exception(f"Failed to scale deployment {name} to {replicas} replicas: {e}")
 

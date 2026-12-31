@@ -43,7 +43,7 @@ class Auth(BaseSettings):
     ADMIN_PASSWORD: str = "admin"
     JWT_SECRET_KEY: str = str(uuid.uuid4())
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7  # Refresh tokens expire after 7 days
 
 

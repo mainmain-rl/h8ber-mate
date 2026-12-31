@@ -2,13 +2,16 @@
 Tests for the SchedulerService class.
 """
 
-from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+import threading
+import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.schedules.db import ScheduleDB
 from src.schedules.services import SchedulerService, is_in_hibernation_period
+from tests.conftest import auth_headers
 
 
 @pytest.fixture
@@ -77,18 +80,15 @@ async def test_process_deployment_scale_down(mock_db_session, scheduler_service)
         enabled=True,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=22, minute=0)
-        mock_dt.now.return_value = mock_now
-        mock_k8s_client.get_deployment_replicas.return_value = 3
+    mock_k8s_client.get_deployment_replicas.return_value = 3
 
-        # Test scale down triggered by first schedule (night)
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
+    # Test scale down triggered by first schedule (night)
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
 
-        mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
-        # Primary schedule (first with original_replicas or first) should be updated
-        assert schedule1.is_scaled_down is True
-        assert schedule1.original_replicas == 3
+    mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
+    # Primary schedule (first with original_replicas or first) should be updated
+    assert schedule1.is_scaled_down is True
+    assert schedule1.original_replicas == 3
 
 
 @pytest.mark.asyncio
@@ -114,17 +114,14 @@ async def test_process_deployment_scale_down_lunch(mock_db_session, scheduler_se
         enabled=True,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=13, minute=30)
-        mock_dt.now.return_value = mock_now
-        mock_k8s_client.get_deployment_replicas.return_value = 5
+    mock_k8s_client.get_deployment_replicas.return_value = 5
 
-        # Test scale down triggered by second schedule (lunch)
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "13:30", mock_k8s_client)
+    # Test scale down triggered by second schedule (lunch)
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "13:30", mock_k8s_client)
 
-        mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
-        assert schedule1.is_scaled_down is True
-        assert schedule1.original_replicas == 5
+    mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
+    assert schedule1.is_scaled_down is True
+    assert schedule1.original_replicas == 5
 
 
 @pytest.mark.asyncio
@@ -154,15 +151,11 @@ async def test_process_deployment_scale_up(mock_db_session, scheduler_service):
         original_replicas=3,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=10, minute=0)
-        mock_dt.now.return_value = mock_now
+    # Test scale up - no schedule in hibernation at 10:00
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "10:00", mock_k8s_client)
 
-        # Test scale up - no schedule in hibernation at 10:00
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "10:00", mock_k8s_client)
-
-        mock_k8s_client.scale_up.assert_called_once_with("test-ns", "test-deployment", 3)
-        assert schedule1.is_scaled_down is False
+    mock_k8s_client.scale_up.assert_called_once_with("test-ns", "test-deployment", 3)
+    assert schedule1.is_scaled_down is False
 
 
 @pytest.mark.asyncio
@@ -189,15 +182,11 @@ async def test_process_deployment_no_action(mock_db_session, scheduler_service):
         is_scaled_down=False,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=18, minute=0)
-        mock_dt.now.return_value = mock_now
+    # Test no action - not in any hibernation period
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "18:00", mock_k8s_client)
 
-        # Test no action - not in any hibernation period
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "18:00", mock_k8s_client)
-
-        assert not mock_k8s_client.scale_down.called
-        assert not mock_k8s_client.scale_up.called
+    assert not mock_k8s_client.scale_down.called
+    assert not mock_k8s_client.scale_up.called
 
 
 @pytest.mark.asyncio
@@ -223,16 +212,13 @@ async def test_process_deployment_disabled_schedule_ignored(mock_db_session, sch
         enabled=False,  # Disabled
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=13, minute=30)
-        mock_dt.now.return_value = mock_now
-        mock_k8s_client.get_deployment_replicas.return_value = 2
+    mock_k8s_client.get_deployment_replicas.return_value = 2
 
-        # Lunch schedule is disabled, night schedule not in hibernation at 13:30
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "13:30", mock_k8s_client)
+    # Lunch schedule is disabled, night schedule not in hibernation at 13:30
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "13:30", mock_k8s_client)
 
-        # Should not scale down because only disabled schedule is in hibernation
-        assert not mock_k8s_client.scale_down.called
+    # Should not scale down because only disabled schedule is in hibernation
+    assert not mock_k8s_client.scale_down.called
 
 
 @pytest.mark.asyncio
@@ -261,112 +247,113 @@ async def test_process_deployment_already_scaled_down(mock_db_session, scheduler
         original_replicas=3,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=22, minute=0)
-        mock_dt.now.return_value = mock_now
+    # Already scaled down, should not scale again
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
 
-        # Already scaled down, should not scale again
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
-
-        assert not mock_k8s_client.scale_down.called
-        assert not mock_k8s_client.scale_up.called
+    assert not mock_k8s_client.scale_down.called
+    assert not mock_k8s_client.scale_up.called
 
 
-@pytest.mark.asyncio
-async def test_check_schedules_multiple_deployments(mock_db_session, scheduler_service):
-    """Test the check_schedules method with multiple deployments and schedules."""
-    mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_up = MagicMock()
-    mock_k8s_client.scale_down = MagicMock()
+def night(name: str, **overrides) -> ScheduleDB:
+    values = {"namespace": "ns", "scale_down_time": "22:00", "scale_up_time": "08:00", "enabled": True, "original_replicas": 3}
+    return ScheduleDB(deployment_name=name, **{**values, **overrides})
 
-    # Deployment 1: two schedules (night + lunch)
-    dep1_sched1 = ScheduleDB(
-        id=1,
-        namespace="ns1",
-        deployment_name="deploy1",
-        scale_down_time="22:00",
-        scale_up_time="08:00",
-        enabled=True,
-        is_scaled_down=False,
+
+@pytest.fixture
+def cluster(monkeypatch, session_factory):
+    """Fake cluster: replicas by deployment name, with the scheduler using the test database."""
+    monkeypatch.setattr("src.schedules.services.AsyncSessionLocal", session_factory)
+    replicas = {}
+    k8s = MagicMock(replicas=replicas)
+    k8s.get_deployment_replicas.side_effect = lambda ns, name: replicas[name]
+    k8s.scale_down.side_effect = lambda ns, name: replicas.update({name: 0})
+    k8s.scale_up.side_effect = lambda ns, name, count: replicas.update({name: count})
+    return k8s
+
+
+async def test_check_schedules_scales_each_deployment(cluster, db_session, scheduler_service):
+    db_session.add_all(
+        [
+            night("web"),
+            night("web", scale_down_time="13:00", scale_up_time="14:00"),
+            night("other", scale_down_time="15:00", scale_up_time="16:00"),
+            night("disabled", enabled=False),
+        ]
     )
-    dep1_sched2 = ScheduleDB(
-        id=2,
-        namespace="ns1",
-        deployment_name="deploy1",
-        scale_down_time="13:00",
-        scale_up_time="14:00",
-        enabled=True,
-        is_scaled_down=False,
-    )
+    await db_session.commit()
+    cluster.replicas.update(web=8, other=2, disabled=2)
 
-    # Deployment 2: one schedule
-    dep2_sched1 = ScheduleDB(
-        id=3,
-        namespace="ns2",
-        deployment_name="deploy2",
-        scale_down_time="15:00",
-        scale_up_time="16:00",
-        enabled=True,
-        is_scaled_down=False,
-    )
+    await scheduler_service.check_schedules(cluster, "22:00")
+    assert cluster.replicas == {"web": 0, "other": 2, "disabled": 2}
 
-    # Deployment 3: disabled schedule
-    dep3_sched1 = ScheduleDB(
-        id=4,
-        namespace="ns3",
-        deployment_name="deploy3",
-        scale_down_time="20:00",
-        scale_up_time="08:00",
-        enabled=False,
-        is_scaled_down=True,
-    )
-
-    # Add schedules to db mock
-    result_mock = MagicMock()
-    result_mock.scalars.return_value.all.return_value = [dep1_sched1, dep1_sched2, dep2_sched1, dep3_sched1]
-    mock_db_session.execute.return_value = result_mock
-
-    # Mock replicas for each deployment
-    mock_k8s_client.get_deployment_replicas.side_effect = [3, 2]
-
-    # Process all schedules with mocked time
-    await scheduler_service.check_schedules(db=mock_db_session, k8s_client=mock_k8s_client, current_time="22:00")
-
-    # Verify scale operations were called correctly
-    # deploy1 should scale down (night schedule triggers)
-    mock_k8s_client.scale_down.assert_any_call("ns1", "deploy1")
-    # deploy2 should NOT scale (15:00-16:00, current is 22:00)
-    # deploy3 should NOT scale (disabled)
-    assert mock_k8s_client.scale_down.call_count == 1
+    await scheduler_service.check_schedules(cluster, "10:00")
+    assert cluster.replicas == {"web": 8, "other": 2, "disabled": 2}
 
 
-@pytest.mark.asyncio
-async def test_check_schedules_scale_up(mock_db_session, scheduler_service):
-    """Test check_schedules scales up when no hibernation periods active."""
-    mock_k8s_client = MagicMock()
-    mock_k8s_client.scale_up = MagicMock()
-    mock_k8s_client.scale_down = MagicMock()
+async def test_one_failing_deployment_does_not_affect_the_others(cluster, db_session, scheduler_service):
+    db_session.add_all([night("broken"), night("web")])
+    await db_session.commit()
+    cluster.replicas.update(web=8)  # reading "broken" fails
 
-    schedule1 = ScheduleDB(
-        id=1,
-        namespace="ns1",
-        deployment_name="deploy1",
-        scale_down_time="22:00",
-        scale_up_time="08:00",
-        enabled=True,
-        is_scaled_down=True,
-        original_replicas=3,
-    )
+    await scheduler_service.check_schedules(cluster, "22:00")
+    await scheduler_service.check_schedules(cluster, "10:00")
 
-    result_mock = MagicMock()
-    result_mock.scalars.return_value.all.return_value = [schedule1]
-    mock_db_session.execute.return_value = result_mock
+    cluster.scale_up.assert_called_once_with("ns", "web", 8)
 
-    # Process with mocked time (10:00 - outside hibernation period)
-    await scheduler_service.check_schedules(db=mock_db_session, k8s_client=mock_k8s_client, current_time="10:00")
 
-    mock_k8s_client.scale_up.assert_called_once_with("ns1", "deploy1", 3)
-    assert schedule1.is_scaled_down is False
+async def test_size_is_saved_before_scaling_down(cluster, db_session, scheduler_service, session_factory, monkeypatch):
+    """The app dies right after the scale-down: the size must already be in the database."""
+    db_session.add(night("web"))
+    await db_session.commit()
+    cluster.replicas.update(web=8)
+
+    with monkeypatch.context() as patched:
+        patched.setattr("src.schedules.services.get_current_time", MagicMock(side_effect=RuntimeError("killed")))
+        await scheduler_service.check_schedules(cluster, "22:00")
+    assert cluster.replicas["web"] == 0
+
+    await scheduler_service.check_schedules(cluster, "22:01")
+    await scheduler_service.check_schedules(cluster, "10:00")
+    assert cluster.replicas["web"] == 8
+
+
+async def test_missing_namespace_label_blocks_scale_down_but_not_scale_up(cluster, db_session, scheduler_service):
+    db_session.add_all([night("web"), night("off", is_scaled_down=True)])
+    await db_session.commit()
+    cluster.replicas.update(web=8, off=0)
+    cluster.is_namespace_allowed.return_value = False
+
+    await scheduler_service.check_schedules(cluster, "22:00")
+    assert cluster.replicas == {"web": 8, "off": 0}
+
+    await scheduler_service.check_schedules(cluster, "10:00")
+    assert cluster.replicas == {"web": 8, "off": 3}
+
+
+async def test_schedule_deleted_during_a_run_leaves_the_deployment_on(
+    cluster, client, db_session, admin_user, k8s_mock, scheduler_service
+):
+    """The delete waits for the timer, then sees the deployment is off and turns it back on."""
+    schedule = night("web", scale_down_time="00:00", scale_up_time="23:59")
+    db_session.add(schedule)
+    await db_session.commit()
+    cluster.replicas.update(web=8)
+    k8s_mock.scale_up.side_effect = cluster.scale_up.side_effect
+    started = threading.Event()
+
+    def slow_scale_down(ns, name):
+        started.set()
+        time.sleep(0.3)
+        cluster.replicas[name] = 0
+
+    cluster.scale_down.side_effect = slow_scale_down
+    run = asyncio.create_task(scheduler_service.check_schedules(cluster, "12:00"))
+    await asyncio.to_thread(started.wait, 5)
+    response = await client.delete(f"/api/schedules/{schedule.id}", headers=auth_headers(admin_user))
+    await run
+
+    assert response.status_code == 204
+    assert cluster.replicas["web"] == 8
 
 
 @pytest.mark.asyncio
@@ -398,21 +385,18 @@ async def test_process_deployment_shared_state(mock_db_session, scheduler_servic
         is_scaled_down=False,
     )
 
-    with patch("src.schedules.services.datetime") as mock_dt:
-        mock_now = datetime.now().replace(hour=22, minute=0)
-        mock_dt.now.return_value = mock_now
-        mock_k8s_client.get_deployment_replicas.return_value = 5
+    mock_k8s_client.get_deployment_replicas.return_value = 5
 
-        # Process - schedule1 is primary (has original_replicas)
-        await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
+    # Process - schedule1 is primary (has original_replicas)
+    await scheduler_service.process_deployment(mock_db_session, [schedule1, schedule2], "22:00", mock_k8s_client)
 
-        mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
-        # Both rows should reflect the shared deployment state.
-        assert schedule1.is_scaled_down is True
-        # The live replica count (5) is recorded so it can be restored, and mirrored on every row.
-        assert schedule1.original_replicas == 5
-        assert schedule2.is_scaled_down is True
-        assert schedule2.original_replicas == 5
+    mock_k8s_client.scale_down.assert_called_once_with("test-ns", "test-deployment")
+    # Both rows should reflect the shared deployment state.
+    assert schedule1.is_scaled_down is True
+    # The live replica count (5) is recorded so it can be restored, and mirrored on every row.
+    assert schedule1.original_replicas == 5
+    assert schedule2.is_scaled_down is True
+    assert schedule2.original_replicas == 5
 
 
 @pytest.mark.asyncio
@@ -577,21 +561,11 @@ def test_get_scheduler_is_a_singleton(monkeypatch):
     assert services.get_scheduler() is services.get_scheduler()
 
 
-@pytest.mark.asyncio
-async def test_check_schedules_uses_own_session_and_rolls_back_on_error(monkeypatch):
-    """Without injected dependencies it builds its own client, clock and session."""
-    from src.schedules import services
-
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
-    session.rollback = AsyncMock()
-    monkeypatch.setattr(services, "AsyncSessionLocal", lambda: session)
+async def test_check_schedules_survives_a_database_failure(monkeypatch, scheduler_service):
+    monkeypatch.setattr("src.schedules.services.AsyncSessionLocal", MagicMock(side_effect=RuntimeError("db down")))
     k8s_factory = MagicMock()
-    monkeypatch.setattr(services, "K8sClient", k8s_factory)
+    monkeypatch.setattr("src.schedules.services.K8sClient", k8s_factory)
 
-    await SchedulerService().check_schedules()
+    await scheduler_service.check_schedules()
 
     k8s_factory.assert_called_once()
-    session.rollback.assert_awaited_once()

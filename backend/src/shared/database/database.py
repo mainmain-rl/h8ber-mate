@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
-from src.shared.settings import DatabaseType, settings
+from src.shared.settings import DatabaseType, Environment, settings
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,8 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verify a password against a hash"""
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+    # bcrypt only reads 72 bytes and refuses more
+    return bcrypt.checkpw(plain_password.encode("utf-8")[:72], hashed_password.encode("utf-8"))
 
 
 async def create_default_admin():
@@ -79,6 +80,8 @@ async def create_default_admin():
         admin_exists = result.scalars().first()
 
         if not admin_exists:
+            if settings.ADMIN_PASSWORD == "admin" and settings.ENVIRONMENT != Environment.DEVELOPMENT:
+                raise RuntimeError("Set ADMIN_PASSWORD: the default one is public (allowed with ENVIRONMENT=development)")
             logger.info("No admin user found, creating default admin")
             admin_user = UserDB(
                 email=settings.ADMIN_EMAIL,

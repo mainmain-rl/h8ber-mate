@@ -18,7 +18,10 @@ config:
   debug: false
   # Timezone used to read schedule times (e.g. Europe/Paris, US/Central).
   timezone: Europe/Paris
-  accessTokenExpireMinutes: 30
+  accessTokenExpireMinutes: 15
+  # Addresses of the proxies in front of h8ber-mate, comma-separated (e.g. the pod range of the
+  # ingress controller: 10.244.0.0/16). Without it, all users behind an ingress share one login limit.
+  forwardedAllowIps: ""
   # Add the FluxCD / ArgoCD "snooze" labels when hibernating a deployment.
   fluxcdOption: false
   argocdOption: false
@@ -171,7 +174,7 @@ resources:
 
 livenessProbe:
   httpGet:
-    path: /api/health
+    path: /api/live
     port: http
   initialDelaySeconds: 30
   periodSeconds: 10

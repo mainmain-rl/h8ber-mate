@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock
 
+import bcrypt
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -18,6 +19,13 @@ from src.shared.database.models import UserDB, UserNamespaceDB
 
 ADMIN_PASSWORD = "admin-password"
 USER_PASSWORD = "user-password"
+
+
+@pytest.fixture(autouse=True)
+def cheap_bcrypt(monkeypatch):
+    """Hash with the lowest cost: the default one takes most of the test time."""
+    gensalt = bcrypt.gensalt
+    monkeypatch.setattr(bcrypt, "gensalt", lambda: gensalt(rounds=4))
 
 
 @pytest.fixture

@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Layout } from '../components/Layout';
+import { useAuth } from '../contexts/auth-context';
 import { authAPI, getApiErrorMessage } from '../services/api';
 
 export const ChangePasswordPage: React.FC = () => {
   const navigate = useNavigate();
+  const { logout } = useAuth();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -37,14 +39,15 @@ export const ChangePasswordPage: React.FC = () => {
 
     try {
       await authAPI.changePassword(currentPassword, newPassword);
-      setSuccess('Password changed successfully!');
+      setSuccess('Password changed. Please sign in again.');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
 
-      // Redirect to dashboard after 2 seconds
-      setTimeout(() => {
-        navigate('/dashboard');
+      // The server ended all sessions, this one included
+      setTimeout(async () => {
+        await logout();
+        navigate('/login');
       }, 2000);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to change password. Please try again.'));

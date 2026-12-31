@@ -159,7 +159,8 @@ install when it sees one in its values.
 | `image.tag` | chart `appVersion` | Image tag |
 | `config.timezone` | `Europe/Paris` | Timezone of schedule times |
 | `config.logLevel` | `INFO` | Log level |
-| `config.accessTokenExpireMinutes` | `30` | Access token lifetime |
+| `config.accessTokenExpireMinutes` | `15` | Access token lifetime |
+| `config.forwardedAllowIps` | `""` | Addresses of the ingress controller, so each user gets their own login limit |
 | `config.fluxcdOption` | `false` | Add the FluxCD snooze annotation while a deployment is off |
 | `config.argocdOption` | `false` | Pause the ArgoCD Application while a deployment is off, see [ArgoCD](#argocd) |
 | `config.argocdNamespace` | `argocd` | Namespace of the ArgoCD Applications |
@@ -184,7 +185,7 @@ See [values.yaml](charts/h8ber-mate/values.yaml) for every key.
 ### Moving from `k8s/all-in-one.yaml`
 
 The chart does not reuse the manifest's resource names (`postgres`, `h8ber-mate-secrets`, the
-hostPath PersistentVolume). To keep existing data, either point the chart at the existing
+`postgres-data` volume). To keep existing data, either point the chart at the existing
 PostgreSQL with `database.type: externalPostgresql` and `database.external.host: postgres`, or
 dump and restore it into the chart's PostgreSQL.
 
@@ -209,13 +210,29 @@ kubectl apply -f all-in-one.yaml
 
 - the `h8ber-mate` namespace
 - a ServiceAccount, ClusterRole and ClusterRoleBinding (see [RBAC permissions](CONFIGURATION.md#rbac-permissions))
-- a PostgreSQL StatefulSet and Service, with a 1Gi PersistentVolume (`hostPath`) and its PersistentVolumeClaim
+- a PostgreSQL StatefulSet and Service, with a 1Gi PersistentVolumeClaim on the default StorageClass of the cluster
 - the h8ber-mate Deployment (all-in-one image, `DB_TYPE=postgresql`)
 - a ClusterIP Service on port 80 (the container listens on 8000)
 
 It does not create an Ingress: add your own if you want to expose the UI outside the cluster.
 
 Upgrading an existing install keeps its Secret. If it still holds the placeholder JWT key from an earlier manifest, h8ber-mate now refuses to start: set a new `JWT_SECRET_KEY` first.
+
+Earlier manifests stored PostgreSQL in a folder of one node (`hostPath`): if the pod moves to another node, it starts with an empty database. Kubernetes cannot change an existing PersistentVolumeClaim, so applying the new manifest on such an install reports an error for `postgres-data` and keeps the old volume. To move to the new one:
+
+```bash
+kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=0
+kubectl -n h8ber-mate exec postgres-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > h8ber-mate.sql   # check this file before going on
+kubectl -n h8ber-mate delete statefulset/postgres pvc/postgres-data
+kubectl apply -f all-in-one.yaml
+kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=0
+kubectl -n h8ber-mate rollout status statefulset/postgres
+kubectl -n h8ber-mate exec postgres-0 -- sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+kubectl -n h8ber-mate exec -i postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < h8ber-mate.sql
+kubectl -n h8ber-mate scale deployment/h8ber-mate --replicas=1
+```
+
+The old files stay on the node in `/mnt/data/postgres`, and the old volume (`postgres-pv`) stays in the cluster until you delete it.
 
 ## Images
 

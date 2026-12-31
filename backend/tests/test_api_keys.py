@@ -127,3 +127,9 @@ async def test_api_key_of_inactive_user_is_rejected(client, db_session, regular_
     response = await client.get("/api/users/me", headers={"Authorization": f"Bearer {plain_key}"})
 
     assert response.status_code == 401
+
+
+async def test_expiry_must_be_at_least_one_day(client, admin_user):
+    for days in (0, -1, 10**12):
+        body = {"name": "ci", "expires_in_days": days}
+        assert (await client.post("/api/api-keys", json=body, headers=auth_headers(admin_user))).status_code == 422

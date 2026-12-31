@@ -1,24 +1,13 @@
 """API Key service functions."""
 
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import bcrypt
-import pytz
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.shared import ApiKeyDB, settings
-
-# Get configured timezone
-tz = pytz.timezone(settings.TIMEZONE)
-
-
-def get_current_time() -> datetime:
-    """Get current time in configured timezone as naive datetime."""
-    utc_now = datetime.now(UTC)
-    local_time = utc_now.astimezone(tz)
-    return local_time.replace(tzinfo=None)
+from src.shared import ApiKeyDB, get_current_time
 
 
 def generate_api_key() -> str:
@@ -87,7 +76,7 @@ async def create_api_key(
 
     # Calculate expiration date if specified
     expires_at = None
-    if expires_in_days:
+    if expires_in_days is not None:
         expires_at = get_current_time() + timedelta(days=expires_in_days)
 
     # Create database record

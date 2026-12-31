@@ -1,10 +1,9 @@
 """Scheduler services."""
 
+import asyncio
 import logging
-from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import datetime
 
-import pytz
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,25 +11,20 @@ from starlette.concurrency import run_in_threadpool
 
 from src.k8s.services import K8sClient
 from src.schedules.db import ScheduleDB
-from src.shared.database import AsyncSessionLocal
+from src.shared.database import AsyncSessionLocal, get_current_time
 from src.shared.settings import settings
 
 logger = logging.getLogger(__name__)
 
-# Get configured timezone
-tz = pytz.timezone(settings.TIMEZONE)
+# The timer and the routes read the state, call Kubernetes, then write the state: one at a time.
+# shortcut: one lock for all deployments of this process, use one per deployment if routes wait too long
+scaling_lock = asyncio.Lock()
 
 
-def get_current_time() -> datetime:
-    """Get current time in configured timezone as naive datetime."""
-    utc_now = datetime.now(UTC)
-    local_time = utc_now.astimezone(tz)
-    return local_time.replace(tzinfo=None)
-
-
-def _get_deployment_key(schedule: ScheduleDB) -> tuple[str, str]:
-    """Get unique key for a deployment (namespace, deployment_name)."""
-    return (schedule.namespace, schedule.deployment_name)
+async def hold_scaling_lock():
+    """Route dependency: taken before the route reads the database."""
+    async with scaling_lock:
+        yield
 
 
 def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_time: str) -> bool:
@@ -70,6 +64,77 @@ def is_in_hibernation_period(scale_down_time: str, scale_up_time: str, current_t
         return down <= current < up
 
 
+async def get_deployment_schedules(db: AsyncSession, namespace: str, deployment_name: str) -> list[ScheduleDB]:
+    """All schedules of a deployment, disabled ones too: they hold the shared state."""
+    result = await db.execute(
+        select(ScheduleDB)
+        .where(ScheduleDB.namespace == namespace, ScheduleDB.deployment_name == deployment_name)
+        .order_by(ScheduleDB.id)
+    )
+    return list(result.scalars().all())
+
+
+def get_deployment_state(schedules: list[ScheduleDB]) -> tuple[int | None, bool, datetime | None]:
+    """The state shared by the schedules of a deployment: original_replicas, is_scaled_down, last_scaled_at."""
+    original_replicas = next((s.original_replicas for s in schedules if s.original_replicas is not None), None)
+    last_scaled_at = next((s.last_scaled_at for s in schedules if s.last_scaled_at is not None), None)
+    return original_replicas, any(s.is_scaled_down for s in schedules), last_scaled_at
+
+
+def set_deployment_state(
+    schedules: list[ScheduleDB],
+    original_replicas: int | None,
+    is_scaled_down: bool,
+    last_scaled_at: datetime | None,
+) -> None:
+    for schedule in schedules:
+        schedule.original_replicas = original_replicas
+        schedule.is_scaled_down = is_scaled_down
+        schedule.last_scaled_at = last_scaled_at
+
+
+def has_active_schedule(schedules: list[ScheduleDB], current_time: str) -> bool:
+    """Does an enabled schedule want the deployment off now?"""
+    return any(s.enabled and is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time) for s in schedules)
+
+
+async def hibernate(db: AsyncSession, schedules: list[ScheduleDB], k8s: K8sClient) -> None:
+    """Turn a deployment off. The caller commits the new state."""
+    namespace, name = schedules[0].namespace, schedules[0].deployment_name
+
+    if not await run_in_threadpool(
+        k8s.is_namespace_allowed, namespace, settings.labels.NAMESPACE_LABEL_KEY, settings.labels.NAMESPACE_LABEL_VALUE
+    ):
+        logger.info(f"{namespace}/{name} not scaled down: the namespace label is missing or could not be read")
+        return
+
+    current_replicas = await run_in_threadpool(k8s.get_deployment_replicas, namespace, name)
+    original_replicas, _, last_scaled_at = get_deployment_state(schedules)
+    # Already at 0 (e.g. scaled down by hand): keep the last known size
+    if original_replicas is None or current_replicas > 0:
+        original_replicas = current_replicas
+
+    # Saved before scaling: once the deployment is at 0, its size exists nowhere else
+    set_deployment_state(schedules, original_replicas, False, last_scaled_at)
+    await db.commit()
+
+    await run_in_threadpool(k8s.scale_down, namespace, name)
+    set_deployment_state(schedules, original_replicas, True, get_current_time())
+    logger.info(f"Scaled down {namespace}/{name} from {current_replicas} to 0 replicas")
+
+
+async def wake_up(schedules: list[ScheduleDB], k8s: K8sClient) -> None:
+    """Turn a deployment back on. The caller commits the new state."""
+    namespace, name = schedules[0].namespace, schedules[0].deployment_name
+    original_replicas, _, _ = get_deployment_state(schedules)
+    if original_replicas is None:
+        original_replicas = 1
+
+    await run_in_threadpool(k8s.scale_up, namespace, name, original_replicas)
+    set_deployment_state(schedules, original_replicas, False, get_current_time())
+    logger.info(f"Scaled up {namespace}/{name} to {original_replicas} replicas")
+
+
 class SchedulerService:
     """Service to manage scheduled scaling operations"""
 
@@ -93,62 +158,38 @@ class SchedulerService:
             self.is_running = False
             logger.debug("Scheduler stopped")
 
-    async def check_schedules(
-        self,
-        db: AsyncSession | None = None,
-        k8s_client: K8sClient | None = None,
-        current_time: str | None = None,
-    ):
-        """Check all enabled schedules and perform scaling if needed.
+    async def check_schedules(self, k8s_client: K8sClient | None = None, current_time: str | None = None):
+        """Check all schedules and perform scaling if needed.
 
         Args:
-            db: Optional database session for testing. If not provided, creates own session.
             k8s_client: Optional K8s client for testing. If not provided, creates own client.
             current_time: Optional current time string (HH:MM) for testing. If not provided, uses actual time.
         """
         logger.debug("Checking schedules...")
 
-        # Use provided or create K8s client
-        if k8s_client is None:
-            k8s_client = K8sClient()
-
-        # Use provided or create current time
-        if current_time is None:
-            tz = pytz.timezone(settings.TIMEZONE)
-            current_time = datetime.now(tz).strftime("%H:%M")
-
-        # Handle database session
-        own_session = db is None
-        if own_session:
-            db = AsyncSessionLocal()
-
         try:
-            async with db:
-                # Load disabled rows too because they may contain the shared deployment state.
-                result = await db.execute(select(ScheduleDB).order_by(ScheduleDB.id))
-                schedules = result.scalars().all()
+            if k8s_client is None:
+                k8s_client = K8sClient()
+            if current_time is None:
+                current_time = get_current_time().strftime("%H:%M")
 
-                enabled_count = sum(schedule.enabled for schedule in schedules)
-                logger.debug(
-                    f"Current time ({settings.TIMEZONE}): {current_time}, "
-                    f"Found {enabled_count} enabled schedules across {len(schedules)} total schedules"
-                )
-
-                # Group schedules by deployment
-                by_deployment: dict[tuple[str, str], list[ScheduleDB]] = defaultdict(list)
-                for schedule in schedules:
-                    by_deployment[_get_deployment_key(schedule)].append(schedule)
-
-                # Process each deployment group
-                for deployment_key, dep_schedules in by_deployment.items():
-                    await self.process_deployment(db, dep_schedules, current_time, k8s_client)
-
-                await db.commit()
-
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(select(ScheduleDB.namespace, ScheduleDB.deployment_name).distinct())
+                deployments = result.all()
         except Exception as e:
             logger.error(f"Error checking schedules: {e}")
-            if own_session:
-                await db.rollback()
+            return
+
+        for namespace, deployment_name in deployments:
+            # One session each: a failure must not lose the state of the others
+            try:
+                async with scaling_lock, AsyncSessionLocal() as db:
+                    schedules = await get_deployment_schedules(db, namespace, deployment_name)
+                    if schedules:  # may have been deleted since the list was read
+                        await self.process_deployment(db, schedules, current_time, k8s_client)
+                        await db.commit()
+            except Exception as e:
+                logger.error(f"Error processing deployment {namespace}/{deployment_name}: {e}")
 
     async def process_deployment(
         self,
@@ -162,79 +203,15 @@ class SchedulerService:
         Scale down if ANY ENABLED schedule is in hibernation period.
         Scale up only if NO ENABLED schedule is in hibernation period.
         """
-        namespace, deployment_name = schedules[0].namespace, schedules[0].deployment_name
+        state = get_deployment_state(schedules)
+        set_deployment_state(schedules, *state)
+        is_scaled_down = state[1]
+        wanted_off = has_active_schedule(schedules, current_time)
 
-        try:
-            # Filter to only enabled schedules
-            enabled_schedules = [s for s in schedules if s.enabled]
-
-            # Check if ANY enabled schedule is in hibernation period
-            any_in_hibernation = any(
-                is_in_hibernation_period(s.scale_down_time, s.scale_up_time, current_time) for s in enabled_schedules
-            )
-
-            # State is mirrored on every row; prefer a row with an original replica count.
-            primary = next((s for s in schedules if s.original_replicas is not None), schedules[0])
-            is_scaled_down = any(s.is_scaled_down for s in schedules)
-            original_replicas = primary.original_replicas
-            last_scaled_at = next((s.last_scaled_at for s in schedules if s.last_scaled_at is not None), None)
-
-            if any_in_hibernation and not is_scaled_down:
-                # Time to scale down
-                logger.debug(f"Scaling down {namespace}/{deployment_name} (triggered by schedule)")
-
-                # Get current replicas before scaling down
-                current_replicas = await run_in_threadpool(
-                    k8s_client.get_deployment_replicas,
-                    namespace,
-                    deployment_name,
-                )
-
-                # Refresh the replica count to restore, unless the deployment is already at 0
-                # (e.g. scaled down manually), in which case keep the previously known value.
-                if original_replicas is None or current_replicas > 0:
-                    original_replicas = current_replicas
-
-                # Scale down to 0
-                await run_in_threadpool(
-                    k8s_client.scale_down,
-                    namespace,
-                    deployment_name,
-                )
-
-                is_scaled_down = True
-                last_scaled_at = get_current_time()
-
-                logger.info(f"Scaled down {namespace}/{deployment_name} from {current_replicas} to 0 replicas")
-
-            elif not any_in_hibernation and is_scaled_down:
-                # Time to scale up
-                logger.debug(f"Scaling up {namespace}/{deployment_name}")
-
-                # Scale up to original replicas
-                replicas_to_restore = primary.original_replicas if primary.original_replicas is not None else 1
-                await run_in_threadpool(
-                    k8s_client.scale_up,
-                    namespace,
-                    deployment_name,
-                    replicas_to_restore,
-                )
-
-                original_replicas = replicas_to_restore
-                is_scaled_down = False
-                last_scaled_at = get_current_time()
-
-                logger.info(f"Scaled up {namespace}/{deployment_name} to {replicas_to_restore} replicas")
-
-            for schedule in schedules:
-                schedule.original_replicas = original_replicas
-                schedule.is_scaled_down = is_scaled_down
-                schedule.last_scaled_at = last_scaled_at
-                if last_scaled_at is not None:
-                    schedule.updated_at = last_scaled_at
-
-        except Exception as e:
-            logger.error(f"Error processing deployment {namespace}/{deployment_name}: {e}")
+        if wanted_off and not is_scaled_down:
+            await hibernate(db, schedules, k8s_client)
+        elif not wanted_off and is_scaled_down:
+            await wake_up(schedules, k8s_client)
 
 
 # Global scheduler instance

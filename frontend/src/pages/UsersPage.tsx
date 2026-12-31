@@ -3,8 +3,12 @@ import { Layout } from '../components/Layout';
 import { getApiErrorMessage, usersAPI, k8sAPI } from '../services/api';
 import type { User, UserCreate, UserUpdate } from '../types';
 
+const PAGE_SIZE = 100;
+
 export const UsersPage: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [namespaces, setNamespaces] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -20,15 +24,17 @@ export const UsersPage: React.FC = () => {
   });
 
   useEffect(() => {
-    loadUsers();
+    loadUsers(0);
     loadNamespaces();
   }, []);
 
-  const loadUsers = async () => {
+  const loadUsers = async (newPage: number) => {
     try {
       setLoading(true);
-      const response = await usersAPI.getAll();
+      const response = await usersAPI.getAll(newPage * PAGE_SIZE, PAGE_SIZE);
       setUsers(response.users);
+      setTotal(response.total);
+      setPage(newPage);
       setError('');
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to load users'));
@@ -88,7 +94,7 @@ export const UsersPage: React.FC = () => {
         await usersAPI.create(createData);
       }
       setShowModal(false);
-      loadUsers();
+      loadUsers(page);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to save user'));
     }
@@ -99,7 +105,8 @@ export const UsersPage: React.FC = () => {
 
     try {
       await usersAPI.delete(userId);
-      loadUsers();
+      // Go back a page after deleting the last user of this one
+      loadUsers(users.length === 1 && page > 0 ? page - 1 : page);
     } catch (err) {
       setError(getApiErrorMessage(err, 'Failed to delete user'));
     }
@@ -204,6 +211,28 @@ export const UsersPage: React.FC = () => {
         </table>
       </div>
 
+      {total > PAGE_SIZE && (
+        <div className="mt-4 flex items-center justify-end space-x-3 text-sm text-gray-700">
+          <button
+            onClick={() => loadUsers(page - 1)}
+            disabled={page === 0}
+            className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+          >
+            Previous
+          </button>
+          <span>
+            Page {page + 1} of {Math.ceil(total / PAGE_SIZE)}
+          </span>
+          <button
+            onClick={() => loadUsers(page + 1)}
+            disabled={(page + 1) * PAGE_SIZE >= total}
+            className="px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50"
+          >
+            Next
+          </button>
+        </div>
+      )}
+
       {/* Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
@@ -232,6 +261,7 @@ export const UsersPage: React.FC = () => {
                 <input
                   type="password"
                   required={!editingUser}
+                  minLength={8}
                   value={formData.password}
                   onChange={e => setFormData({ ...formData, password: e.target.value })}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg"

@@ -6,7 +6,7 @@ import pytest
 from kubernetes.client.rest import ApiException
 
 from src.k8s import services
-from src.k8s.services import K8sClient
+from src.k8s.services import DeploymentNotFound, K8sClient
 from src.shared.settings import settings
 
 
@@ -58,7 +58,7 @@ def test_list_allowed_namespaces(k8s):
     k8s.core_v1.list_namespace.return_value.items = [ns]
 
     assert k8s.list_allowed_namespaces("key", "value") == ["team-a"]
-    k8s.core_v1.list_namespace.assert_called_once_with(label_selector="key=value")
+    k8s.core_v1.list_namespace.assert_called_once_with(label_selector="key=value", _request_timeout=10)
 
 
 def test_list_allowed_namespaces_wraps_api_errors(k8s):
@@ -154,3 +154,9 @@ def test_scale_without_gitops_options_leaves_annotations(k8s, monkeypatch):
     k8s.scale_down("ns", "web")
 
     assert deployment.metadata.annotations == {}
+
+
+def test_scaling_a_missing_deployment_says_so(k8s):
+    k8s.apps_v1.read_namespaced_deployment.side_effect = ApiException(status=404)
+    with pytest.raises(DeploymentNotFound):
+        k8s.scale_up("ns", "web", 2)

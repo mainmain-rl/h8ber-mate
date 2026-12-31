@@ -13,11 +13,13 @@ from src.shared.database.database import get_db, hash_password, verify_password
 from src.shared.database.models import UserDB
 
 from .auth_simple import (
+    NewPassword,
     authenticate_user,
     create_access_token,
     create_refresh_token,
     get_current_user,
     revoke_refresh_token,
+    revoke_user_refresh_tokens,
     verify_and_get_user_from_refresh_token,
 )
 
@@ -71,7 +73,7 @@ async def login(request: Request, credentials: LoginRequest, db: AsyncSession = 
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Create access token (30 minutes)
+    # Create access token
     access_token = create_access_token(data={"user_id": user.id, "email": user.email, "role": user.role})
 
     # Create refresh token (7 days)
@@ -91,7 +93,7 @@ class ChangePasswordRequest(BaseModel):
     """Change password request model"""
 
     current_password: str
-    new_password: str
+    new_password: NewPassword
 
 
 @auth_router.post("/change-password")
@@ -131,6 +133,7 @@ async def change_password(
 
     # Update password
     user.hashed_password = hash_password(request.new_password)
+    await revoke_user_refresh_tokens(db, user.id)
     await db.commit()
 
     logger.info(f"Password changed successfully for user: {current_user['email']}")
@@ -153,7 +156,8 @@ async def refresh_access_token(request: Request, token_request: RefreshTokenRequ
     # Verify the refresh token
     user = await verify_and_get_user_from_refresh_token(db, token_request.refresh_token)
 
-    if not user:
+    # Revoking also decides who wins when the same token is sent twice at once
+    if not user or not await revoke_refresh_token(db, token_request.refresh_token):
         logger.warning(f"Invalid or expired refresh token from IP: {request.client.host}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -161,10 +165,7 @@ async def refresh_access_token(request: Request, token_request: RefreshTokenRequ
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Revoke the old refresh token
-    await revoke_refresh_token(db, token_request.refresh_token)
-
-    # Create new access token (30 minutes)
+    # Create new access token
     access_token = create_access_token(data={"user_id": user.id, "email": user.email, "role": user.role})
 
     # Create new refresh token (7 days)

@@ -1,8 +1,9 @@
 """User management routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from src.shared import (
     UserDB,
@@ -14,6 +15,7 @@ from src.shared import (
     hash_password,
     log_action,
 )
+from src.shared.auth.auth_simple import revoke_user_refresh_tokens
 
 from .models import UserCreate, UserListResponse, UserResponse, UserUpdate
 
@@ -42,33 +44,23 @@ async def list_users(
     limit: int = 100,
 ):
     """List all users (admin only)"""
-    # Get total count
-    result = await db.execute(select(UserDB))
-    all_users = result.scalars().all()
-    total = len(all_users)
+    total = await db.scalar(select(func.count()).select_from(UserDB))
 
-    # Get paginated users
-    result = await db.execute(select(UserDB).offset(skip).limit(limit))
-    users = result.scalars().all()
-
-    # Build response with allowed_namespaces
-    user_responses = []
-    for user in users:
-        result = await db.execute(select(UserNamespaceDB).where(UserNamespaceDB.user_id == user.id))
-        user_namespaces = result.scalars().all()
-        allowed_namespaces = [un.namespace for un in user_namespaces]
-
-        user_responses.append(
-            UserResponse(
-                id=user.id,
-                email=user.email,
-                role=user.role,
-                is_active=user.is_active,
-                allowed_namespaces=allowed_namespaces,
-                created_at=user.created_at,
-                updated_at=user.updated_at,
-            )
+    result = await db.execute(
+        select(UserDB).options(selectinload(UserDB.namespaces)).order_by(UserDB.id).offset(skip).limit(limit)
+    )
+    user_responses = [
+        UserResponse(
+            id=user.id,
+            email=user.email,
+            role=user.role,
+            is_active=user.is_active,
+            allowed_namespaces=[un.namespace for un in user.namespaces],
+            created_at=user.created_at,
+            updated_at=user.updated_at,
         )
+        for user in result.scalars()
+    ]
 
     return UserListResponse(users=user_responses, total=total)
 
@@ -178,6 +170,10 @@ async def update_user(
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    # The caller is an active admin, so this always leaves at least one
+    if user.id == admin_user["id"] and (user_data.role not in (None, "admin") or user_data.is_active is False):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot demote or deactivate yourself")
+
     # Update fields
     if user_data.email is not None:
         # Check if email is already used by another user
@@ -189,6 +185,7 @@ async def update_user(
 
     if user_data.password is not None:
         user.hashed_password = hash_password(user_data.password)
+        await revoke_user_refresh_tokens(db, user.id)
 
     if user_data.role is not None:
         if user_data.role not in ["admin", "user"]:
